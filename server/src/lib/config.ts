@@ -15,11 +15,14 @@ export interface AppConfig {
   maxUploadBytes: number;
   /** Session lifetime in milliseconds. */
   sessionTtlMs: number;
+  /** Most words a language model may learn from, which bounds how long training blocks the server. */
+  maxTrainingWords: number;
 }
 
 export const MASTER_KEY_BYTES = 32;
 const DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const DEFAULT_MAX_TRAINING_WORDS = 100_000;
 
 function positiveNumberOrDefault(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -60,5 +63,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     secureCookies: isProduction,
     maxUploadBytes: positiveNumberOrDefault(env.MAX_UPLOAD_BYTES, DEFAULT_MAX_UPLOAD_BYTES),
     sessionTtlMs: positiveNumberOrDefault(env.SESSION_TTL_MS, DEFAULT_SESSION_TTL_MS),
+    maxTrainingWords: positiveNumberOrDefault(env.MAX_TRAINING_WORDS, DEFAULT_MAX_TRAINING_WORDS),
   };
 }

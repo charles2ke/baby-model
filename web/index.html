@@ -47,6 +47,7 @@
       <span class="tab-divider" aria-hidden="true"></span>
       <a id="tab-add" class="tab" href="#/add">Add</a>
       <a id="tab-documents" class="tab" href="#/documents">Documents</a>
+      <a id="tab-models" class="tab" href="#/models">Models</a>
       <a id="tab-account" class="tab" href="#/account">Account</a>
     </nav>
 
@@ -100,6 +101,12 @@
             placeholder="What was my HDL cholesterol?"
             required
           />
+          <div id="ask-model-field" hidden>
+            <label for="ask-model">Answer from</label>
+            <select id="ask-model" name="model">
+              <option value="">All my documents</option>
+            </select>
+          </div>
           <div class="actions">
             <button id="ask-button" type="submit" class="primary-cta">Ask</button>
           </div>
@@ -175,6 +182,72 @@
         <div id="reader-content" class="reader"></div>
       </section>
 
+      <section id="models-page" class="page card" hidden>
+        <h1 tabindex="-1">Your models</h1>
+        <p class="page-intro">
+          Small language models that learn only from the documents you choose, trained and stored
+          encrypted on this server.
+        </p>
+        <ul id="model-list" class="documents"></ul>
+
+        <section class="page-section" aria-labelledby="new-model-heading">
+          <h2 id="new-model-heading">Create a model</h2>
+          <form id="model-form">
+            <label for="model-name">Name</label>
+            <input id="model-name" name="name" type="text" maxlength="80" autocomplete="off" required />
+            <fieldset class="choices">
+              <legend>Learns from</legend>
+              <div id="model-categories" class="choice-grid"></div>
+            </fieldset>
+            <label for="model-order">Context length</label>
+            <select id="model-order" name="order" aria-describedby="model-order-hint">
+              <option value="2">1 previous word</option>
+              <option value="3" selected>2 previous words</option>
+              <option value="4">3 previous words</option>
+              <option value="5">4 previous words</option>
+            </select>
+            <p id="model-order-hint" class="hint">
+              How many previous words the model looks at to predict the next one. Longer contexts
+              follow your wording more closely but need more text to learn from.
+            </p>
+            <div class="actions">
+              <button id="create-model-button" type="submit">Create model</button>
+            </div>
+          </form>
+        </section>
+      </section>
+
+      <section id="model-page" class="page card" hidden>
+        <p class="back-link"><a href="#/models"><span aria-hidden="true">←</span> All models</a></p>
+        <h1 id="model-title" tabindex="-1"></h1>
+        <p id="model-meta" class="page-intro"></p>
+        <p id="model-notice" class="notice" hidden></p>
+        <div id="model-actions" class="actions" hidden>
+          <button id="train-button" type="button">Train model</button>
+          <button id="ask-model-button" type="button" class="secondary">Ask this model</button>
+          <button id="delete-model-button" type="button" class="danger">Delete model</button>
+        </div>
+
+        <section id="model-report" class="page-section" aria-labelledby="report-heading" hidden>
+          <h2 id="report-heading">Training report</h2>
+          <dl id="report-stats" class="stats"></dl>
+          <p id="report-note" class="hint"></p>
+        </section>
+
+        <section id="model-try" class="page-section" aria-labelledby="try-heading" hidden>
+          <h2 id="try-heading">Try it</h2>
+          <label for="try-text">Start a sentence and the model suggests how it goes on</label>
+          <textarea id="try-text" rows="3" maxlength="500" autocomplete="off" spellcheck="false"></textarea>
+          <p id="suggestions-label" class="hint"></p>
+          <ul id="suggestions" class="suggestions"></ul>
+        </section>
+
+        <section id="model-learned" class="page-section" aria-labelledby="learned-heading" hidden>
+          <h2 id="learned-heading">Learned from</h2>
+          <ul id="model-documents" class="documents"></ul>
+        </section>
+      </section>
+
       <section id="account-page" class="page card" hidden>
         <h1 tabindex="-1">Your account</h1>
         <p class="page-intro">Signed in as <span id="session-email"></span>.</p>
@@ -241,8 +314,9 @@
             <button id="delete-account-button" type="button" class="danger">Delete account</button>
           </div>
           <p class="hint">
-            Exporting downloads every document you have stored. Deleting your account erases the
-            account, its documents and their encryption keys for good.
+            Exporting downloads every document you have stored and the settings of your models.
+            Deleting your account erases the account, its documents, its models and their
+            encryption keys for good.
           </p>
         </section>
       </section>

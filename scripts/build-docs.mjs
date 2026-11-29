@@ -41,6 +41,12 @@ const CAPTIONS = {
   '15-document-filters.png': 'Search document titles and filter the list by category',
   '16-account-security.png':
     'See other signed-in sessions, sign them out and change the password',
+  '17-create-model.png':
+    'Create your own small language model and choose which documents it learns from',
+  '18-train-and-try-model.png':
+    'Train it on the server, read its held-out perplexity and try its next-word suggestions',
+  '19-ask-a-model.png':
+    'A model answers only from the documents it learned from, quoted and cited',
 };
 
 function replaceSection(markdown, name, body) {

@@ -17,9 +17,11 @@
 health records, finance statements, professional paperwork, education certificates
 and anything else — and answers questions <strong>only</strong> from those documents. Every
 answer is extracted verbatim from your own files and cited; when your documents
-do not contain the answer, the model says so instead of guessing.</p>
-<p>Nothing is sent to any third-party model provider: retrieval, ranking and answer
-extraction all run locally inside the application process.</p>
+do not contain the answer, the model says so instead of guessing. You can also
+create and train your own <a href="#small-language-models">small language models</a>, each
+learning only from the documents you choose.</p>
+<p>Nothing is sent to any third-party model provider: retrieval, ranking, answer
+extraction and training all run locally inside the application process.</p>
 <h2>Contents</h2>
 <ul>
 <li><a href="#quick-start">Quick start</a></li>
@@ -30,6 +32,7 @@ extraction all run locally inside the application process.</p>
 <li><a href="#security-and-privacy-design">Security and privacy design</a></li>
 <li><a href="#architecture">Architecture</a></li>
 <li><a href="#skills">Skills</a></li>
+<li><a href="#small-language-models">Small language models</a></li>
 <li><a href="#real-world-integrations">Real-world integrations</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#testing">Testing</a></li>
@@ -73,6 +76,11 @@ answer comes back as the sentence from your own document, cited.</p>
 <li><p>Ask <code>Who won the World Cup in 1998?</code> — the model refuses, because your
 documents do not say.</p>
 </li>
+<li><p>Go to <strong>Models</strong>, name a model, tick <code>Health</code> under <strong>Learns from</strong> and
+choose <strong>Create model</strong>, then <strong>Train model</strong>. Under <strong>Try it</strong>, type
+<code>Blood pressure measured </code> and the model suggests <code>118</code>, the word that
+follows in your document.</p>
+</li>
 </ol>
 <h2>How it works</h2>
 <ol>
@@ -93,6 +101,11 @@ with citations back to the document and section. A citation opens the
 document with the quoted passage highlighted. A <a href="#skills">skill</a> may reshape
 the quotes into a summary, timeline or list of figures. If nothing relevant
 is found, the model refuses instead of guessing.</li>
+<li><strong>Train</strong> (optional) — a <a href="#small-language-models">small language model</a> you
+create counts which words follow which in the documents of the categories
+you chose, and stores those counts encrypted like the documents. It suggests
+the next word as you type, and a question asked of it is answered as above
+from only the documents it learned from.</li>
 </ol>
 <p>No step calls an external service, and no step can read a chunk that belongs to
 another account.</p>
@@ -116,18 +129,25 @@ checked against its source in one click.</li>
 use it and a deterministic procedure) reshape a grounded answer into a
 summary, a timeline or a list of figures when the question calls for it,
 without ever adding anything your documents do not say.</li>
-<li><strong>One job per page</strong> — asking a question, adding a document, browsing the vault
-and managing the account each get their own page, reached from a tab bar.</li>
+<li><strong>Your own small language models</strong> — create a model, choose the categories it
+learns from and how many previous words it looks at, then train it on the
+server. A training report gives its perplexity on sentences it never saw,
+<strong>Try it</strong> shows its next-word suggestions as you type, and a question asked
+of a model is answered, quoted and cited, only from the documents it learned
+from.</li>
+<li><strong>One job per page</strong> — asking a question, adding a document, browsing the
+vault, training models and managing the account each get their own page,
+reached from a tab bar.</li>
 <li><strong>Feedback on every action</strong> — buttons show their work (<code>Asking…</code>, <code>Saving…</code>,
-<code>Deleting…</code>) and disable themselves while a request is in flight, so a slow
-save is visible and cannot be submitted twice.</li>
+<code>Training…</code>, <code>Deleting…</code>) and disable themselves while a request is in
+flight, so a slow save is visible and cannot be submitted twice.</li>
 <li><strong>Guidance when the vault is empty</strong> — the Ask page points a new account at the
 Add page instead of answering nothing, and the Documents page shows how much is
 stored, each item with a readable size and the date it was added.</li>
 <li><strong>Find a document fast</strong> — the Documents page searches titles and filters by
 category as you type, says how many documents match, and opens any of them
 in the reader.</li>
-<li><strong>Safe by default</strong> — deleting a document or the account asks first, the
+<li><strong>Safe by default</strong> — deleting a document, a model or the account asks first, the
 sign-in password can be revealed while typing it, and a status message is
 cleared when you move to another page rather than following you around.</li>
 <li><strong>Account security</strong> — the Account page shows how many other sessions are
@@ -180,6 +200,12 @@ account erasure (right to be forgotten).</li>
 <p><img src="screenshots/15-document-filters.png" alt="Search document titles and filter the list by category"></p>
 <h3>See other signed-in sessions, sign them out and change the password</h3>
 <p><img src="screenshots/16-account-security.png" alt="See other signed-in sessions, sign them out and change the password"></p>
+<h3>Create your own small language model and choose which documents it learns from</h3>
+<p><img src="screenshots/17-create-model.png" alt="Create your own small language model and choose which documents it learns from"></p>
+<h3>Train it on the server, read its held-out perplexity and try its next-word suggestions</h3>
+<p><img src="screenshots/18-train-and-try-model.png" alt="Train it on the server, read its held-out perplexity and try its next-word suggestions"></p>
+<h3>A model answers only from the documents it learned from, quoted and cited</h3>
+<p><img src="screenshots/19-ask-a-model.png" alt="A model answers only from the documents it learned from, quoted and cited"></p>
 <!-- screenshots:end --><h2>Security and privacy design</h2>
 <table>
 <thead>
@@ -206,7 +232,7 @@ account erasure (right to be forgotten).</li>
 </tr>
 <tr>
 <td>Encryption at rest</td>
-<td>Documents and chunks are encrypted with AES-256-GCM using a per-user data key, which is itself wrapped with the server <code>MASTER_KEY</code></td>
+<td>Documents, chunks and trained models are encrypted with AES-256-GCM using a per-user data key, which is itself wrapped with the server <code>MASTER_KEY</code>. A model&#39;s name, categories and training report, which holds only counts, are stored unencrypted, like document titles</td>
 </tr>
 <tr>
 <td>Database</td>
@@ -214,7 +240,7 @@ account erasure (right to be forgotten).</li>
 </tr>
 <tr>
 <td>Authorisation</td>
-<td>Every document, chunk and export query filters on <code>user_id</code>; cross-account access returns <code>404</code></td>
+<td>Every document, chunk, model and export query filters on <code>user_id</code>; cross-account access returns <code>404</code></td>
 </tr>
 <tr>
 <td>Transport &amp; headers</td>
@@ -222,7 +248,7 @@ account erasure (right to be forgotten).</li>
 </tr>
 <tr>
 <td>Abuse protection</td>
-<td>Global, per-question and per-authentication rate limits, upload size limits, UTF-8 text-only uploads</td>
+<td>Global, per-question, per-training and per-authentication rate limits, upload size limits, UTF-8 text-only uploads, at most 10 models per account and at most <code>MAX_TRAINING_WORDS</code> words per model</td>
 </tr>
 <tr>
 <td>Crawlers &amp; AI scrapers</td>
@@ -230,15 +256,15 @@ account erasure (right to be forgotten).</li>
 </tr>
 <tr>
 <td>Prompt injection</td>
-<td>Instruction-like passages, hidden control characters and exfiltration URLs found in stored documents are redacted from answers, excerpts and titles; answers stay extractive and never leave the server</td>
+<td>Instruction-like passages, hidden control characters and exfiltration URLs found in stored documents are redacted from answers, excerpts and titles, and from the text a model learns from, so a model can never suggest them; answers stay extractive and never leave the server</td>
 </tr>
 <tr>
 <td>Untrusted text in the page</td>
-<td>Document text, titles and excerpts are inserted as text nodes and never parsed as HTML; the passage a citation highlights is kept in memory, never in the URL or browser storage</td>
+<td>Document text, titles, excerpts, model names and suggestions are inserted as text nodes and never parsed as HTML; the passage a citation highlights is kept in memory, never in the URL or browser storage</td>
 </tr>
 <tr>
 <td>Auditability</td>
-<td>Append-only <code>audit_log</code> of registrations, logins, password changes, session sign-outs, document changes, questions, exports and erasures (no document content is logged)</td>
+<td>Append-only <code>audit_log</code> of registrations, logins, password changes, session sign-outs, document changes, models being created, trained, cleared and deleted, questions and the model asked, exports and erasures (no document content is logged, and next-word suggestions are not logged)</td>
 </tr>
 <tr>
 <td>No third parties</td>
@@ -248,34 +274,44 @@ account erasure (right to be forgotten).</li>
 <h3>Data-protection compliance notes</h3>
 <ul>
 <li><strong>Data minimisation</strong> — the only personal identifier stored is the email address
-used to sign in; documents are opaque ciphertext at rest.</li>
+used to sign in; documents and trained models are opaque ciphertext at rest.</li>
 <li><strong>Purpose limitation</strong> — stored content is used solely to answer that user&#39;s own
-questions.</li>
+questions and to train the models that user creates.</li>
 <li><strong>Right of access &amp; portability</strong> — <code>GET /api/account/export</code> returns the full
-account content as JSON.</li>
-<li><strong>Right to erasure</strong> — <code>DELETE /api/account</code> removes the user, documents, chunks
-and sessions, and anonymises the audit trail.</li>
+account content as JSON, including each model&#39;s settings, training report and
+the documents it learned from. A model&#39;s word counts are derived from those
+documents, so they are not exported; training again rebuilds them.</li>
+<li><strong>Right to erasure</strong> — <code>DELETE /api/account</code> removes the user, documents, chunks,
+models and sessions, and anonymises the audit trail. Deleting one document
+clears every model that learned from it, so nothing derived from the document
+is kept.</li>
 <li><strong>No indexing or training</strong> — the portal asks search engines and AI crawlers not
 to index, archive, snippet or train on anything; confidential content is in any
-case only served to an authenticated session over <code>Cache-Control: no-store</code>.</li>
+case only served to an authenticated session over <code>Cache-Control: no-store</code>.
+The only training is the training a user starts on their own models, in the
+application process, on that user&#39;s documents alone.</li>
 <li><strong>Key management</strong> — set <code>MASTER_KEY</code> (32 bytes, hex) from your secret manager in
 production; the server refuses to start in production without it.</li>
 </ul>
 <h2>Architecture</h2>
 <pre><code>web/                 Static portal: one page per task (#/ask, #/add, #/documents,
-                     #/documents/&lt;id&gt;, #/account), mobile first, CSP-friendly,
-                     no third-party requests
+                     #/documents/&lt;id&gt;, #/models, #/models/&lt;id&gt;, #/account),
+                     mobile first, CSP-friendly, no third-party requests
 server/src/app.ts    Express application: auth, documents, question answering
+                     and models
 server/src/lib/
   config.ts          Environment configuration and master key loading
   crypto.ts          scrypt password hashing, AES-256-GCM sealing, key wrapping
   db.ts              SQLite schema and hardened file permissions
-  store.ts           Owner-scoped data access for users, sessions and documents
+  store.ts           Owner-scoped data access for users, sessions, documents
+                     and models
   text.ts            Tokenisation, Porter stemming, sentence splitting and
                      overlapping chunks
   integrations.ts    Real-world connectors: FHIR, bank CSV, email, iCalendar
   skills.ts          Claude-style skills that reshape grounded answers
   model.ts           TF-IDF retrieval and extractive, cited answering
+  slm.ts             Small n-gram language models with Kneser–Ney smoothing:
+                     training, evaluation and next-word suggestions
 tests/unit/          Vitest unit and API tests (100% coverage enforced)
 tests/e2e/           Playwright end-to-end tests that also produce the screenshots
 </code></pre>
@@ -326,7 +362,7 @@ tests/e2e/           Playwright end-to-end tests that also produce the screensho
 <tr>
 <td><code>DELETE</code></td>
 <td><code>/api/documents/:id</code></td>
-<td>Delete one of your documents</td>
+<td>Delete one of your documents, clearing every model that learned from it</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -346,7 +382,37 @@ tests/e2e/           Playwright end-to-end tests that also produce the screensho
 <tr>
 <td><code>POST</code></td>
 <td><code>/api/ask</code></td>
-<td>Ask a question answered only from your documents</td>
+<td>Ask a question answered only from your documents, or with <code>modelId</code> only from the documents that model learned from</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/models</code></td>
+<td>List your models</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/models</code></td>
+<td>Create a model from a <code>name</code>, the <code>categories</code> it learns from and an n-gram <code>order</code> of 2 to 5</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/models/:id</code></td>
+<td>Read one of your models, with its training report and the documents it learned from</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/models/:id</code></td>
+<td>Delete one of your models; its documents are kept</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/models/:id/train</code></td>
+<td>Train a model on every document now in its categories</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/models/:id/predict</code></td>
+<td>Suggest the next word, or how to finish the current one, after up to 500 characters of <code>text</code></td>
 </tr>
 <tr>
 <td><code>POST</code></td>
@@ -410,6 +476,54 @@ question against the skill triggers, and falls back to the plain extractive
 answer when no skill applies or the chosen skill has nothing to contribute. The
 answer payload names the skill that shaped it, and the portal shows it under the
 answer. Citations, refusals and owner scoping are unchanged.</p>
+<h2>Small language models</h2>
+<p>A model you create on the <strong>Models</strong> page is a small statistical language model
+of your own: an n-gram model with interpolated Kneser–Ney smoothing, written for
+this project and trained inside the application process. There are no
+pretrained weights and no third-party model behind it, so it knows nothing but
+the words of the documents it learned from.</p>
+<table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Learns from</td>
+<td>The categories whose documents the model trains on. Training reads every document in them at that moment</td>
+</tr>
+<tr>
+<td>Context length</td>
+<td>How many previous words it looks at to predict the next one, from 1 to 4 (an n-gram order of 2 to 5). Longer contexts follow your wording more closely but need more text to learn from</td>
+</tr>
+</tbody></table>
+<ul>
+<li><strong>Training</strong> decrypts the documents for the length of the request, splits
+them into sentences and words, redacts instruction-like passages and links as
+answers do, and counts which words follow which. The counts are stored
+encrypted with your data key. An account can have up to 10 models, and one
+model can learn from at most <code>MAX_TRAINING_WORDS</code> words. While a model trains
+or is being deleted, its own buttons wait; other models can be opened and used
+meanwhile, and the result is reported only on that model&#39;s page.</li>
+<li><strong>Training report</strong> — the documents, sentences, words and distinct words
+learned, how long training took and the <strong>perplexity</strong>: every tenth sentence
+is first held out to measure a model trained on the rest, and perplexity is,
+on average, how many equally likely words that model was choosing between,
+so lower is better. The model then learns from every sentence. Perplexity
+needs documents holding at least 10 sentences.</li>
+<li><strong>Try it</strong> sends the end of what you type to the model, which suggests the
+five likeliest next words, or ways to finish the word you are typing, with
+their probabilities. Choose a suggestion to add it to the text.</li>
+<li><strong>Ask this model</strong> opens the Ask page with the model selected. The answer is
+extracted, quoted and cited like any other, but only from the documents the
+model learned from, and anything they do not say is refused.</li>
+<li><strong>Out of date</strong> — documents added to a model&#39;s categories after it was
+trained are not part of it until it is trained again; until then it keeps
+working on what it learned. Deleting a document <strong>clears</strong> every model that
+learned from it, so nothing derived from the document is kept, and those
+models need training again.</li>
+</ul>
 <h2>Real-world integrations</h2>
 <p>Integrations are <strong>file-based and offline by design</strong>: you export your data from
 the provider yourself and hand the file to your vault. The portal never stores a
@@ -498,6 +612,16 @@ imported text is chunked, encrypted and cited exactly like a pasted document.</p
 <td><code>20</code></td>
 <td>Authentication attempts per 15 minutes</td>
 </tr>
+<tr>
+<td><code>TRAIN_RATE_LIMIT</code></td>
+<td><code>10</code></td>
+<td>Model training runs per minute</td>
+</tr>
+<tr>
+<td><code>MAX_TRAINING_WORDS</code></td>
+<td><code>100000</code></td>
+<td>Most words one model may learn from. Training blocks the server process while it runs; at this limit it took under a second on a 2-core machine</td>
+</tr>
 </tbody></table>
 <h2>Testing</h2>
 <pre><code class="language-bash">npm run test:coverage   # unit + API tests, 100% coverage thresholds
@@ -515,11 +639,11 @@ Playwright needs its browser once: <code>npx playwright install --with-deps chro
 </thead>
 <tbody><tr>
 <td><code>tests/unit</code></td>
-<td>Crypto, storage, stemming, retrieval, skills, integrations and every API route, at 100% coverage</td>
+<td>Crypto, storage, stemming, retrieval, skills, integrations, language models and every API route, at 100% coverage</td>
 </tr>
 <tr>
 <td><code>tests/e2e</code></td>
-<td>Sign-up, adding and importing documents, grounded answers and refusals, searching, filtering and reading documents, highlighted citations, account isolation, password changes and session sign-outs, deletion and erasure, mobile layout, themes and the interaction details above</td>
+<td>Sign-up, adding and importing documents, grounded answers and refusals, searching, filtering and reading documents, highlighted citations, creating, training, trying and asking a model, a slow training or deletion staying with its own model, account isolation, password changes and session sign-outs, deletion and erasure, mobile layout, themes and the interaction details above</td>
 </tr>
 </tbody></table>
 <h3>Coverage</h3>
@@ -591,6 +715,22 @@ Playwright needs its browser once: <code>npx playwright install --with-deps chro
 <tr>
 <td><code>Invalid CSRF token</code> in another tab</td>
 <td>That tab still holds the token of a session that has ended, for example after the password was changed or you signed in again in another tab. Reload the tab</td>
+</tr>
+<tr>
+<td>A model is marked <strong>Out of date</strong></td>
+<td>Documents were added to its categories after it was trained. It still suggests and answers from what it learned; choose <strong>Retrain model</strong> to include them</td>
+</tr>
+<tr>
+<td>A model is <strong>Not trained</strong> again after a document was deleted</td>
+<td>Deleting a document clears every model that learned from it, so nothing derived from the document is kept. Train the model again</td>
+</tr>
+<tr>
+<td><code>These documents hold more than 100,000 words…</code> when training</td>
+<td>The model&#39;s categories hold more text than one model may learn from. Choose fewer categories, remove some documents, or raise <code>MAX_TRAINING_WORDS</code> if the server can spare the time</td>
+</tr>
+<tr>
+<td>The training report shows perplexity as <strong>Not measured</strong></td>
+<td>Perplexity is measured on every tenth sentence, held out of training, so it needs documents holding at least 10 sentences</td>
 </tr>
 <tr>
 <td><code>npm run test:e2e</code> cannot start a browser</td>

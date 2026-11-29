@@ -45,10 +45,12 @@ describe('config', () => {
       DATABASE_FILE: 'custom.db',
       MAX_UPLOAD_BYTES: '1024',
       SESSION_TTL_MS: '5000',
+      MAX_TRAINING_WORDS: '20000',
     });
     expect(config.secureCookies).toBe(true);
     expect(config.maxUploadBytes).toBe(1024);
     expect(config.sessionTtlMs).toBe(5000);
+    expect(config.maxTrainingWords).toBe(20000);
     expect(path.isAbsolute(config.databaseFile)).toBe(true);
   });
 
@@ -58,9 +60,11 @@ describe('config', () => {
       MASTER_KEY: 'c'.repeat(MASTER_KEY_BYTES * 2),
       MAX_UPLOAD_BYTES: '',
       SESSION_TTL_MS: 'not-a-number',
+      MAX_TRAINING_WORDS: '-1',
     });
     expect(config.maxUploadBytes).toBe(2 * 1024 * 1024);
     expect(config.sessionTtlMs).toBe(12 * 60 * 60 * 1000);
+    expect(config.maxTrainingWords).toBe(100_000);
   });
 
   it('falls back to a data directory inside the working directory', () => {

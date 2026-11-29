@@ -48,11 +48,33 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS models (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  categories TEXT NOT NULL,
+  ngram_order INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  trained_at TEXT,
+  report TEXT,
+  artifact_encrypted TEXT
+);
+
+CREATE TABLE IF NOT EXISTS model_documents (
+  model_id INTEGER NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (model_id, document_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_user ON chunks(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_id);
+CREATE INDEX IF NOT EXISTS idx_models_user ON models(user_id);
+CREATE INDEX IF NOT EXISTS idx_model_documents_document ON model_documents(document_id);
+CREATE INDEX IF NOT EXISTS idx_model_documents_user ON model_documents(user_id);
 `;
 
 /** Opens (and migrates) the SQLite database used by the portal. */

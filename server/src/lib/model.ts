@@ -33,6 +33,10 @@ export interface Answer {
 export const NO_ANSWER =
   'I can only answer from your own documents, and none of them contain that information.';
 
+/** The refusal when a question is asked of a model, which only answers from what it learned. */
+export const NO_MODEL_ANSWER =
+  'This model can only answer from the documents it learned from, and none of them contain that information.';
+
 /** How much a term tells chunks apart: rare terms weigh more than common ones. */
 type TermWeight = (term: string) => number;
 
@@ -178,12 +182,13 @@ export function answerQuestion(
   question: string,
   chunks: IndexedChunk[],
   minimumScore = 0.05,
+  refusal = NO_ANSWER,
 ): Answer {
   const safeQuestion = redactPromptInjection(question);
   const scoring = scoreChunks(safeQuestion, chunks);
   const ranked = scoring.ranked.filter((chunk) => chunk.score >= minimumScore);
   if (ranked.length === 0) {
-    return { answer: NO_ANSWER, grounded: false, citations: [] };
+    return { answer: refusal, grounded: false, citations: [] };
   }
   // Neighbouring chunks of one document overlap, so the same passage can match
   // more than once; a chunk is only cited when it quotes a sentence of its
