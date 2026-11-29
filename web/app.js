@@ -594,6 +594,23 @@ const MODEL_SECTIONS = ['model-report', 'model-try', 'model-learned'];
 // completion replaces. Written without lookbehind for older Safari versions.
 const LAST_WORD = /[$£€¥]?[\p{L}\p{N}]+(?:['’.,:/@&+-][\p{L}\p{N}]+)*$/u;
 
+/** Maps the normalized last word back to the original prediction input. */
+function completionStart(text) {
+  const normalized = quoteKey(text);
+  const typed = LAST_WORD.exec(normalized);
+  if (!typed) {
+    return undefined;
+  }
+  // A compatibility character can expand across the word boundary, so retain
+  // only an original prefix that is also a prefix of the normalized text.
+  for (let index = text.length; index >= 0; index -= 1) {
+    const prefix = quoteKey(text.slice(0, index));
+    if (prefix.length <= typed.index && normalized.startsWith(prefix)) {
+      return index;
+    }
+  }
+}
+
 /** A category's display name, as the Add page offers it. */
 function categoryLabel(category) {
   const option = [...$('category').options].find(({ value }) => value === category);
@@ -895,9 +912,10 @@ function renderSuggestions({ mode, words }) {
 function acceptSuggestion(word, complete) {
   const field = $('try-text');
   const text = field.value;
-  const typed = complete ? LAST_WORD.exec(text) : null;
-  if (typed) {
-    field.value = `${text.slice(0, typed.index)}${word} `;
+  const input = text.slice(-500);
+  const start = complete ? completionStart(input) : undefined;
+  if (start !== undefined) {
+    field.value = `${text.slice(0, text.length - input.length + start)}${word} `;
   } else {
     field.value = `${text === '' || /\s$/.test(text) ? text : `${text} `}${word} `;
   }

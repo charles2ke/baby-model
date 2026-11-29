@@ -583,6 +583,37 @@ test('a user creates a small language model, trains it, tries it and asks it', a
   await expect(page.locator('#model-list')).toContainText('No models yet');
 });
 
+test('completions replace the original span of a normalized word', async ({ page }) => {
+  await signUp(page, uniqueEmail('normalized-completion'));
+  await addDocument(page, 'Completion vocabulary', 'finance', 'secret café office repayment $123.45 kg');
+  await openTab(page, 'Models');
+  await page.getByLabel('Name', { exact: true }).fill('Words');
+  await page.getByLabel('Finance').check();
+  await page.getByRole('button', { name: 'Create model' }).click();
+  await page.getByRole('button', { name: 'Train model' }).click();
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+
+  const field = page.getByLabel('Start a sentence and the model suggests how it goes on');
+  for (const [input, word, expected] of [
+    ['The sec\u200Bret', 'secret', 'The secret '],
+    ['The sec\u200Bret\uFEFF', 'secret', 'The secret '],
+    ['The ＳＥＣ', 'secret', 'The secret '],
+    ['The cafe\u0301', 'café', 'The café '],
+    ['The oﬃ', 'office', 'The office '],
+    ['The ＄１２３', '$123.45', 'The $123.45 '],
+    ['The ㏆', 'kg', 'The kg '],
+    ['The 😀sec\u200Bret', 'secret', 'The 😀secret '],
+    ['The\u00A0sec', 'secret', 'The\u00A0secret '],
+    ['The monthly rep', 'repayment', 'The monthly repayment '],
+    [`${'a'.repeat(490)} sec\u200Bret`, 'secret', `${'a'.repeat(490)} secret `],
+  ]) {
+    await field.fill(input);
+    await expect(page.locator('#suggestions-label')).toHaveText('Finish the word with');
+    await page.getByRole('button', { name: new RegExp(`^${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},`) }).click();
+    await expect(field).toHaveValue(expected);
+  }
+});
+
 test('a slow training or deletion stays with its own model when another is opened', async ({ page }) => {
   await signUp(page, uniqueEmail('slm-pages'));
   await addDocument(page, 'Payslip March', 'finance', 'Net pay for March was 4200 EUR.');
