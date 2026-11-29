@@ -614,7 +614,11 @@ function describeModel(model) {
 }
 
 async function refreshModels() {
+  const token = state.csrfToken;
   const { models } = await api('/api/models');
+  if (state.csrfToken !== token) {
+    return;
+  }
   state.models = models;
   renderModels();
   renderModelOptions();
@@ -835,6 +839,9 @@ function fillReport(model) {
 /** Asks for suggestions once typing pauses, rather than on every keystroke. */
 function schedulePrediction(delay = 250) {
   clearTimeout(state.predictTimer);
+  state.predictSequence += 1;
+  $('suggestions-label').textContent = '';
+  $('suggestions').replaceChildren();
   state.predictTimer = setTimeout(() => guard(predictWords), delay);
 }
 
@@ -844,7 +851,15 @@ async function predictWords() {
   const sequence = state.predictSequence;
   // The model only ever looks at the end of the last sentence.
   const text = $('try-text').value.slice(-500);
-  const prediction = await api(`/api/models/${modelId}/predict`, { method: 'POST', body: { text } });
+  let prediction;
+  try {
+    prediction = await api(`/api/models/${modelId}/predict`, { method: 'POST', body: { text } });
+  } catch (error) {
+    if (sequence === state.predictSequence && state.modelId === modelId) {
+      throw error;
+    }
+    return;
+  }
   // A slow reply to earlier typing must not replace a newer one.
   if (sequence === state.predictSequence && state.modelId === modelId) {
     renderSuggestions(prediction);

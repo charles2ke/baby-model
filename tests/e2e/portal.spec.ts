@@ -653,3 +653,137 @@ test('a slow training or deletion stays with its own model when another is opene
   await expect(modelPage.getByRole('heading', { name: 'Health' })).toBeVisible();
   await expect(status).toHaveText('');
 });
+
+test('model lists from an old session are discarded after sign out and account change', async ({ page }) => {
+  await signUp(page, uniqueEmail('old-model-session'));
+  await openTab(page, 'Models');
+  await page.getByLabel('Name', { exact: true }).fill('Private model');
+  await page.getByLabel('Finance').check();
+  await page.getByRole('button', { name: 'Create model' }).click();
+  await expect(page.locator('#model-title')).toHaveText('Private model');
+
+  const releases: Array<() => void> = [];
+  let received = 0;
+  await page.route('**/api/models', async (route) => {
+    if (route.request().method() !== 'GET' || received >= 2) {
+      await route.continue();
+      return;
+    }
+    received += 1;
+    const response = await route.fetch();
+    await new Promise<void>((resolve) => releases.push(resolve));
+    await route.fulfill({ response });
+  });
+  await openTab(page, 'Models');
+  await expect.poll(() => releases.length).toBe(1);
+  await openTab(page, 'Ask');
+  await openTab(page, 'Models');
+  await expect.poll(() => releases.length).toBe(2);
+
+  await openTab(page, 'Account');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: /Sign in or create/ })).toBeVisible();
+  const firstReply = page.waitForResponse((response) => response.url().endsWith('/api/models'));
+  releases[0]();
+  await firstReply;
+  await page.waitForTimeout(100);
+  await expect(page.locator('#model-list')).not.toContainText('Private model');
+
+  await page.getByLabel('Email').fill(uniqueEmail('new-model-session'));
+  await page.getByLabel('Password (minimum 12 characters)').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Ask your documents' })).toBeVisible();
+  await expect(page.getByLabel('Answer from')).toBeHidden();
+  const secondReply = page.waitForResponse((response) => response.url().endsWith('/api/models'));
+  releases[1]();
+  await secondReply;
+  await page.waitForTimeout(100);
+  await expect(page.getByLabel('Answer from')).toBeHidden();
+  await openTab(page, 'Models');
+  await expect(page.locator('#model-list')).not.toContainText('Private model');
+});
+
+test('obsolete predictions and errors do not affect the current input or model', async ({ page }) => {
+  await signUp(page, uniqueEmail('prediction-races'));
+  await addDocument(page, 'Notes', 'finance', 'The monthly repayment is due.');
+  for (const name of ['First model', 'Second model']) {
+    await openTab(page, 'Models');
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByLabel('Finance').check();
+    await page.getByRole('button', { name: 'Create model' }).click();
+    await expect(page.locator('#model-title')).toHaveText(name);
+    await page.getByRole('button', { name: 'Train model' }).click();
+    await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+  }
+  await page.getByRole('link', { name: 'All models' }).click();
+  await page.getByRole('link', { name: 'First model', exact: true }).click();
+  await expect(page.locator('#model-title')).toHaveText('First model');
+  const tryIt = page.getByLabel('Start a sentence and the model suggests how it goes on');
+  const label = page.locator('#suggestions-label');
+  const chips = page.locator('#suggestions li');
+  await tryIt.fill('The monthly ');
+  await expect(chips.first()).toContainText('repayment');
+
+  let release = (): void => {};
+  let received = (): void => {};
+  let requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  let responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/models/*/predict', async (route) => {
+    const { text } = route.request().postDataJSON();
+    if (text.startsWith('delayed')) {
+      received();
+      await responseReleased;
+      await route.fulfill(text.includes('error')
+        ? { status: 500, json: { error: 'Old prediction failed' } }
+        : { json: { mode: 'complete', words: [{ word: 'obsolete', probability: 1 }] } });
+    } else if (text === 'current error') {
+      await route.fulfill({ status: 500, json: { error: 'Current prediction failed' } });
+    } else {
+      await route.fulfill({ json: { mode: 'next', words: [{ word: 'fresh', probability: 1 }] } });
+    }
+  });
+  await page.clock.install();
+  await tryIt.fill('delayed success');
+  await expect(chips).toHaveCount(0);
+  await expect(label).toHaveText('');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await tryIt.fill('new input');
+  const oldReply = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await oldReply;
+  await expect(chips).toHaveCount(0);
+  await expect(label).toHaveText('');
+  await page.clock.fastForward(250);
+  await expect(chips.first()).toContainText('fresh');
+
+  requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await tryIt.fill('delayed error');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await tryIt.fill('newer input');
+  const oldError = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await oldError;
+  await page.clock.fastForward(250);
+  await expect(chips.first()).toContainText('fresh');
+  await expect(page.locator('#status')).not.toContainText('Old prediction failed');
+
+  requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await tryIt.fill('delayed error for model');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await page.getByRole('link', { name: 'All models' }).click();
+  await page.getByRole('link', { name: 'Second model', exact: true }).click();
+  await expect(page.locator('#model-title')).toHaveText('Second model');
+  const otherModelError = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await otherModelError;
+  await page.waitForTimeout(100);
+  await expect(page.locator('#status')).not.toContainText('Old prediction failed');
+  await tryIt.fill('current error');
+  await page.clock.fastForward(250);
+  await expect(page.locator('#status')).toHaveText('Current prediction failed');
+});

@@ -23,6 +23,7 @@ export default defineConfig({
       DATA_DIR: '.e2e-data',
       DATABASE_FILE: `.e2e-data/e2e-${Date.now()}.db`,
       AUTH_RATE_LIMIT: '1000',
+      GLOBAL_RATE_LIMIT: '1000',
     },
   },
 });
