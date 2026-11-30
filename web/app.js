@@ -3,18 +3,30 @@ const state = {
   email: '',
   integrations: [],
   documents: [],
+  models: [],
   statusRoute: '',
   // The document the reader shows, and what an answer quoted from it.
   readerId: undefined,
   highlight: undefined,
+  // The model page on screen, and the latest word prediction asked of it.
+  modelId: undefined,
+  modelTrained: false,
+  predictTimer: undefined,
+  predictSequence: 0,
+  // Trainings and deletions still running, by model id. Every model shares the
+  // one model page, so these are kept per model rather than on its buttons.
+  modelActions: new Map(),
 };
 
-const ROUTES = ['ask', 'add', 'documents', 'account'];
+const ROUTES = ['ask', 'add', 'documents', 'models', 'account'];
 const DEFAULT_ROUTE = 'ask';
 const SIGNIN_ROUTE = 'signin';
 /** A single stored document, opened from the list or from an answer's citation. */
 const READER_ROUTE = 'document';
 const READER_PATH = /^documents\/(\d+)$/;
+/** A single model: its training report, a place to try it, and its controls. */
+const MODEL_ROUTE = 'model';
+const MODEL_PATH = /^models\/(\d+)$/;
 
 const THEMES = ['system', 'light', 'dark'];
 const THEME_KEY = 'baby-model-theme';
@@ -130,13 +142,16 @@ async function guard(action) {
 /** Reads the page path from the location hash, e.g. `#/documents/7` -> `documents/7`. */
 function pathFromHash() {
   const path = window.location.hash.replace(/^#\/?/, '');
-  return ROUTES.includes(path) || READER_PATH.test(path) ? path : DEFAULT_ROUTE;
+  return ROUTES.includes(path) || READER_PATH.test(path) || MODEL_PATH.test(path) ? path : DEFAULT_ROUTE;
 }
 
 /** Reads the route from the location hash, e.g. `#/documents` -> `documents`. */
 function routeFromHash() {
   const path = pathFromHash();
-  return READER_PATH.test(path) ? READER_ROUTE : path;
+  if (READER_PATH.test(path)) {
+    return READER_ROUTE;
+  }
+  return MODEL_PATH.test(path) ? MODEL_ROUTE : path;
 }
 
 /** The page actually on screen: signed-out visitors only ever see sign-in. */
@@ -153,7 +168,7 @@ function render() {
   if (state.statusRoute !== '' && state.statusRoute !== route) {
     setStatus('');
   }
-  for (const name of [SIGNIN_ROUTE, ...ROUTES, READER_ROUTE]) {
+  for (const name of [SIGNIN_ROUTE, ...ROUTES, READER_ROUTE, MODEL_ROUTE]) {
     const page = $(`${name}-page`);
     const active = name === route;
     page.hidden = !active;
@@ -162,8 +177,8 @@ function render() {
     }
   }
   $('tabbar').hidden = !signedIn;
-  // An open document still belongs to the Documents section.
-  const section = route === READER_ROUTE ? 'documents' : route;
+  // An open document or model still belongs to its section.
+  const section = route === READER_ROUTE ? 'documents' : route === MODEL_ROUTE ? 'models' : route;
   for (const name of ROUTES) {
     const tab = $(`tab-${name}`);
     tab.classList.toggle('active', name === section);
@@ -180,6 +195,15 @@ function render() {
     guard(() => openDocument(documentId));
   } else {
     closeDocument();
+  }
+  if (route === MODEL_ROUTE) {
+    const modelId = Number(MODEL_PATH.exec(pathFromHash())[1]);
+    guard(() => openModel(modelId));
+  } else {
+    closeModel();
+  }
+  if (route === 'models') {
+    guard(refreshModels);
   }
   if (route === 'account') {
     guard(refreshSessions);
@@ -229,6 +253,11 @@ function showSignedOut() {
   $('document-filter-summary').hidden = true;
   $('document-list').replaceChildren();
   applyDocumentCount(0);
+  renderCategoryCounts();
+  state.models = [];
+  renderModels();
+  renderModelOptions();
+  $('model-form').reset();
   state.integrations = [];
   $('source').replaceChildren(new Option('Plain text or text file', 'text'));
   render();
@@ -253,6 +282,11 @@ function formatDate(value) {
     : date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+/** A share from 0 to 1 as a whole percentage, without rounding a small one down to nothing. */
+function formatPercent(share) {
+  return share > 0 && share < 0.005 ? '<1%' : `${Math.round(share * 100)}%`;
+}
+
 /** Keeps the vault-dependent parts of the portal in step with its contents. */
 function applyDocumentCount(count) {
   $('document-count').textContent =
@@ -267,6 +301,7 @@ async function refreshDocuments() {
   state.documents = documents;
   applyDocumentCount(documents.length);
   renderDocuments();
+  renderCategoryCounts();
 }
 
 /** A comparable form of free text, so case and Unicode variants still match. */
@@ -325,8 +360,8 @@ function renderDocuments() {
   list.replaceChildren(...shown.map(documentItem));
 }
 
-function documentItem(doc) {
-  const item = document.createElement('li');
+/** A stored document's category, title and size, linked to the reader. */
+function documentLabel(doc) {
   const label = document.createElement('span');
   label.className = 'document-label';
   const badge = document.createElement('span');
@@ -341,6 +376,17 @@ function documentItem(doc) {
   const added = formatDate(doc.createdAt);
   meta.textContent = added ? `${formatBytes(doc.byteSize)} · added ${added}` : formatBytes(doc.byteSize);
   label.append(badge, title, meta);
+  return label;
+}
+
+/** Counts things in plain words, e.g. `1 document` or `3 documents`. */
+function plural(count, noun) {
+  return `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;
+}
+
+function documentItem(doc) {
+  const item = document.createElement('li');
+  const label = documentLabel(doc);
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'danger small';
@@ -352,11 +398,22 @@ function documentItem(doc) {
       if (!window.confirm(`Delete “${doc.title}” permanently?`)) {
         return;
       }
+      let cleared = 0;
       await busy(remove, 'Deleting…', async () => {
-        await api(`/api/documents/${doc.id}`, { method: 'DELETE' });
+        ({ clearedModels: cleared } = await api(`/api/documents/${doc.id}`, { method: 'DELETE' }));
       });
-      setStatus('Document deleted.', false, origin);
+      // A model cannot keep what it learned from a document that is gone.
+      setStatus(
+        cleared === 0
+          ? 'Document deleted.'
+          : `Document deleted. ${plural(cleared, 'model')} that learned from it ${cleared === 1 ? 'was' : 'were'} cleared and ${cleared === 1 ? 'needs' : 'need'} training again.`,
+        false,
+        origin,
+      );
       await refreshDocuments();
+      if (cleared > 0) {
+        await refreshModels();
+      }
     }),
   );
   item.append(label, remove);
@@ -531,6 +588,364 @@ function closeDocument() {
   $('reader-content').replaceChildren();
 }
 
+const MODEL_STATUS = { untrained: 'Not trained', trained: 'Trained', stale: 'Out of date' };
+const MODEL_SECTIONS = ['model-report', 'model-try', 'model-learned'];
+// The server's word pattern, anchored to the end of the text: the word a
+// completion replaces. Written without lookbehind for older Safari versions.
+const LAST_WORD = /[$£€¥]?[\p{L}\p{N}]+(?:['’.,:/@&+-][\p{L}\p{N}]+)*$/u;
+
+/** Maps the normalized last word back to the original prediction input. */
+function completionStart(text) {
+  const normalized = quoteKey(text);
+  const typed = LAST_WORD.exec(normalized);
+  if (!typed) {
+    return undefined;
+  }
+  // A compatibility character can expand across the word boundary, so retain
+  // only an original prefix that is also a prefix of the normalized text.
+  for (let index = text.length; index >= 0; index -= 1) {
+    const prefix = quoteKey(text.slice(0, index));
+    if (prefix.length <= typed.index && normalized.startsWith(prefix)) {
+      return index;
+    }
+  }
+}
+
+/** A category's display name, as the Add page offers it. */
+function categoryLabel(category) {
+  const option = [...$('category').options].find(({ value }) => value === category);
+  return option ? option.textContent : category;
+}
+
+/** One line saying what a model learns from, how far back it looks and when it last learned. */
+function describeModel(model) {
+  const parts = [
+    `Learns from ${model.categories.map(categoryLabel).join(', ')}`,
+    `${plural(model.order - 1, 'previous word')} of context`,
+  ];
+  const trained = model.trainedAt ? formatDate(model.trainedAt) : '';
+  if (trained) {
+    parts.push(`trained ${trained}`);
+  }
+  return parts.join(' · ');
+}
+
+async function refreshModels() {
+  const token = state.csrfToken;
+  const { models } = await api('/api/models');
+  if (state.csrfToken !== token) {
+    return;
+  }
+  state.models = models;
+  renderModels();
+  renderModelOptions();
+}
+
+function renderModels() {
+  const list = $('model-list');
+  if (state.models.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'No models yet. Create one below and choose what it learns from.';
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...state.models.map(modelItem));
+}
+
+function modelItem(model) {
+  const item = document.createElement('li');
+  const label = document.createElement('span');
+  label.className = 'document-label';
+  const badge = document.createElement('span');
+  badge.className = model.status === 'trained' ? 'badge' : 'badge pending';
+  badge.textContent = MODEL_STATUS[model.status];
+  const title = document.createElement('a');
+  title.className = 'document-title';
+  title.href = `#/models/${model.id}`;
+  title.textContent = model.name;
+  const meta = document.createElement('span');
+  meta.className = 'document-meta';
+  meta.textContent = describeModel(model);
+  label.append(badge, title, meta);
+  item.append(label);
+  return item;
+}
+
+/** Offers the models on the Ask page, keeping the one chosen while it can still answer. */
+function renderModelOptions() {
+  const select = $('ask-model');
+  const chosen = select.value;
+  select.replaceChildren(new Option('All my documents', ''));
+  for (const model of state.models) {
+    const untrained = model.status === 'untrained';
+    const option = new Option(untrained ? `${model.name} (not trained)` : model.name, String(model.id));
+    // An untrained model has nothing to answer from.
+    option.disabled = untrained;
+    select.append(option);
+  }
+  const available = state.models.some(
+    (model) => String(model.id) === chosen && model.status !== 'untrained',
+  );
+  select.value = available ? chosen : '';
+  $('ask-model-field').hidden = state.models.length === 0;
+}
+
+/** A checkbox for one category a model can learn from. */
+function categoryChoice(option) {
+  const choice = document.createElement('label');
+  choice.className = 'choice';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.name = 'categories';
+  box.value = option.value;
+  const name = document.createElement('span');
+  name.textContent = option.textContent;
+  const count = document.createElement('span');
+  count.className = 'choice-count';
+  choice.append(box, name, count);
+  return choice;
+}
+
+/** Shows how many stored documents each category a model can learn from holds. */
+function renderCategoryCounts() {
+  for (const box of $('model-categories').querySelectorAll('input')) {
+    const count = state.documents.filter((doc) => doc.category === box.value).length;
+    box.parentElement.querySelector('.choice-count').textContent = plural(count, 'document');
+  }
+}
+
+/** Opens a model's page: what it learned, a place to try it, and its controls. */
+async function openModel(modelId) {
+  closeModel();
+  state.modelId = modelId;
+  $('model-title').textContent = 'Opening model…';
+  await showModel(modelId).catch((error) => {
+    if (state.modelId === modelId) {
+      $('model-title').textContent = 'Model unavailable';
+    }
+    throw error;
+  });
+}
+
+/** Loads a model and fills its page, unless the visitor has moved on meanwhile. */
+async function showModel(modelId) {
+  const { model, documents } = await api(`/api/models/${modelId}`);
+  if (state.modelId !== modelId) {
+    return;
+  }
+  $('model-title').textContent = model.name;
+  $('model-meta').textContent = describeModel(model);
+  fillModelNotice(model);
+  const trained = model.status !== 'untrained';
+  state.modelTrained = trained;
+  renderModelActions();
+  $('model-actions').hidden = false;
+  $('ask-model-button').hidden = !trained;
+  for (const id of MODEL_SECTIONS) {
+    $(id).hidden = !trained;
+  }
+  if (!trained) {
+    return;
+  }
+  fillReport(model);
+  $('model-documents').replaceChildren(
+    ...documents.map((doc) => {
+      const item = document.createElement('li');
+      item.append(documentLabel(doc));
+      return item;
+    }),
+  );
+  schedulePrediction(0);
+}
+
+/**
+ * Sets the model page's buttons for the model on screen. A training or deletion
+ * still running for another model must neither show here nor lock them.
+ */
+function renderModelActions() {
+  const running = state.modelActions.get(state.modelId);
+  const buttons = [
+    [$('train-button'), 'train', 'Training…', state.modelTrained ? 'Retrain model' : 'Train model'],
+    [$('delete-model-button'), 'delete', 'Deleting…', 'Delete model'],
+  ];
+  for (const [button, action, busyLabel, label] of buttons) {
+    // One action at a time per model, so it is never deleted while it trains.
+    button.disabled = running !== undefined;
+    button.textContent = running === action ? busyLabel : label;
+    if (running === action) {
+      button.setAttribute('aria-busy', 'true');
+    } else {
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
+/**
+ * Trains or deletes a model, remembering the action against that model until
+ * it settles. A failure is reported only while its model is still on screen;
+ * once the visitor has moved on it resolves to nothing instead.
+ */
+async function runModelAction(modelId, action, request) {
+  state.modelActions.set(modelId, action);
+  renderModelActions();
+  try {
+    return await request();
+  } catch (error) {
+    if (state.modelId === modelId) {
+      throw error;
+    }
+    return undefined;
+  } finally {
+    state.modelActions.delete(modelId);
+    renderModelActions();
+  }
+}
+
+/** Says what a model still needs before it is up to date, if anything. */
+function fillModelNotice(model) {
+  const notice = $('model-notice');
+  const added = model.newDocuments;
+  if (model.status === 'trained') {
+    notice.replaceChildren();
+  } else if (model.status === 'stale') {
+    notice.textContent = `${plural(added, 'document')} ${added === 1 ? 'was' : 'were'} added to its categories since it was trained. Retrain it to learn from ${added === 1 ? 'it' : 'them'}.`;
+  } else if (added === 0) {
+    const link = document.createElement('a');
+    link.href = '#/add';
+    link.textContent = 'Add a document';
+    notice.replaceChildren(
+      'There are no documents in its categories yet, so there is nothing to learn from. ',
+      link,
+      '.',
+    );
+  } else {
+    notice.textContent = `This model is not trained. Train it to learn from the ${plural(added, 'document')} in its categories.`;
+  }
+  notice.hidden = model.status === 'trained';
+}
+
+/** Shows what a model learned from and how well it predicts text it never saw. */
+function fillReport(model) {
+  const { report } = model;
+  const { evaluation } = report;
+  const stats = [
+    ['Documents', report.documents.toLocaleString()],
+    ['Sentences', report.sentences.toLocaleString()],
+    ['Words', report.words.toLocaleString()],
+    ['Distinct words', report.vocabulary.toLocaleString()],
+    ['Perplexity', evaluation ? evaluation.perplexity.toLocaleString() : 'Not measured'],
+    ['Training time', `${report.durationMs.toLocaleString()} ms`],
+  ];
+  $('report-stats').replaceChildren(
+    ...stats.map(([term, value]) => {
+      const row = document.createElement('div');
+      const name = document.createElement('dt');
+      name.textContent = term;
+      const figure = document.createElement('dd');
+      figure.textContent = value;
+      row.append(name, figure);
+      return row;
+    }),
+  );
+  $('report-note').textContent = evaluation
+    ? `Perplexity is measured on ${plural(evaluation.sentences, 'sentence')} held out of training: on average the model was as unsure of each next word as if it were choosing between ${evaluation.perplexity.toLocaleString()} equally likely words, so lower is better. ${formatPercent(evaluation.unseenWordRate)} of their words were new to it. The model then learned from every sentence.`
+    : 'Perplexity is measured on sentences held out of training, so it needs documents holding at least 10 sentences.';
+}
+
+/** Asks for suggestions once typing pauses, rather than on every keystroke. */
+function schedulePrediction(delay = 250) {
+  clearTimeout(state.predictTimer);
+  state.predictSequence += 1;
+  $('suggestions-label').textContent = '';
+  $('suggestions').replaceChildren();
+  state.predictTimer = setTimeout(() => guard(predictWords), delay);
+}
+
+async function predictWords() {
+  const modelId = state.modelId;
+  state.predictSequence += 1;
+  const sequence = state.predictSequence;
+  // The model only ever looks at the end of the last sentence.
+  const text = $('try-text').value.slice(-500);
+  let prediction;
+  try {
+    prediction = await api(`/api/models/${modelId}/predict`, { method: 'POST', body: { text } });
+  } catch (error) {
+    if (sequence === state.predictSequence && state.modelId === modelId) {
+      throw error;
+    }
+    return;
+  }
+  // A slow reply to earlier typing must not replace a newer one.
+  if (sequence === state.predictSequence && state.modelId === modelId) {
+    renderSuggestions(prediction);
+  }
+}
+
+function renderSuggestions({ mode, words }) {
+  const complete = mode === 'complete';
+  let label = complete ? 'Finish the word with' : 'Next word';
+  if (words.length === 0) {
+    label = complete ? 'No word it learned starts like that.' : 'It has no suggestion here.';
+  }
+  $('suggestions-label').textContent = label;
+  $('suggestions').replaceChildren(
+    ...words.map(({ word, probability }) => {
+      const item = document.createElement('li');
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      const chance = document.createElement('span');
+      chance.className = 'chip-probability';
+      chance.textContent = formatPercent(probability);
+      chip.append(word, chance);
+      chip.setAttribute('aria-label', `${word}, ${formatPercent(probability)}`);
+      chip.addEventListener('click', () => acceptSuggestion(word, complete));
+      item.append(chip);
+      return item;
+    }),
+  );
+}
+
+/** Writes a suggested word into the text, finishing the word being typed if that is what it suggests. */
+function acceptSuggestion(word, complete) {
+  const field = $('try-text');
+  const text = field.value;
+  const input = text.slice(-500);
+  const start = complete ? completionStart(input) : undefined;
+  if (start !== undefined) {
+    field.value = `${text.slice(0, text.length - input.length + start)}${word} `;
+  } else {
+    field.value = `${text === '' || /\s$/.test(text) ? text : `${text} `}${word} `;
+  }
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+  schedulePrediction(0);
+}
+
+/** Empties the model page, so nothing typed into it lingers once it is closed. */
+function closeModel() {
+  state.modelId = undefined;
+  state.modelTrained = false;
+  clearTimeout(state.predictTimer);
+  state.predictSequence += 1;
+  $('model-title').textContent = '';
+  $('model-meta').textContent = '';
+  $('model-notice').replaceChildren();
+  $('model-notice').hidden = true;
+  $('model-actions').hidden = true;
+  for (const id of MODEL_SECTIONS) {
+    $(id).hidden = true;
+  }
+  $('report-stats').replaceChildren();
+  $('report-note').textContent = '';
+  $('try-text').value = '';
+  $('suggestions-label').textContent = '';
+  $('suggestions').replaceChildren();
+  $('model-documents').replaceChildren();
+}
+
 /** Says how many other devices or browsers are signed in to the account. */
 async function refreshSessions() {
   const { others } = await api('/api/account/sessions');
@@ -591,7 +1006,13 @@ function renderAnswer(result) {
   const container = $('answer');
   container.replaceChildren();
   const heading = document.createElement('h2');
-  heading.textContent = result.grounded ? 'Answer from your documents' : 'No grounded answer';
+  // An answer from a model names it, since it only had that model's documents to go on.
+  const source = result.model ? result.model.name : 'your documents';
+  heading.textContent = result.grounded
+    ? `Answer from ${source}`
+    : result.model
+      ? `No grounded answer from ${source}`
+      : 'No grounded answer';
   const paragraph = document.createElement('p');
   paragraph.textContent = result.answer;
   container.append(heading, paragraph);
@@ -637,6 +1058,7 @@ async function handleAuth(action) {
   setStatus(action === 'register' ? 'Vault created.' : 'Signed in.');
   await refreshIntegrations();
   await refreshDocuments();
+  await refreshModels();
 }
 
 function wire() {
@@ -712,12 +1134,90 @@ function wire() {
 
   $('source').addEventListener('change', applySource);
 
-  // The category filter offers the same categories a document can be stored under.
+  // The category filter offers the same categories a document can be stored
+  // under, and a model learns from any of those same categories.
   for (const option of $('category').options) {
     $('document-filter').append(new Option(option.textContent, option.value));
+    $('model-categories').append(categoryChoice(option));
   }
   $('document-search').addEventListener('input', renderDocuments);
   $('document-filter').addEventListener('change', renderDocuments);
+
+  $('model-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    guard(() =>
+      busy($('create-model-button'), 'Creating…', async () => {
+        const categories = [...$('model-categories').querySelectorAll('input:checked')].map(
+          (box) => box.value,
+        );
+        if (categories.length === 0) {
+          throw new Error('Choose at least one category for the model to learn from.');
+        }
+        const { model } = await api('/api/models', {
+          method: 'POST',
+          body: { name: $('model-name').value, categories, order: Number($('model-order').value) },
+        });
+        $('model-form').reset();
+        await refreshModels();
+        navigate(`models/${model.id}`);
+        setStatus('Model created. Train it to start using it.');
+      }),
+    );
+  });
+
+  $('train-button').addEventListener('click', () =>
+    guard(async (origin) => {
+      const modelId = state.modelId;
+      const trained = await runModelAction(modelId, 'train', () =>
+        api(`/api/models/${modelId}/train`, { method: 'POST' }),
+      );
+      if (!trained) {
+        return;
+      }
+      await refreshModels();
+      // Another model may be on screen by now, and this is not news about it.
+      if (state.modelId !== modelId) {
+        return;
+      }
+      const { report } = trained.model;
+      setStatus(
+        `Trained on ${plural(report.documents, 'document')} and ${plural(report.words, 'word')}.`,
+        false,
+        origin,
+      );
+      await showModel(modelId);
+    }),
+  );
+
+  $('ask-model-button').addEventListener('click', () => {
+    $('ask-model').value = String(state.modelId);
+    navigate('ask');
+  });
+
+  $('delete-model-button').addEventListener('click', () =>
+    guard(async () => {
+      const modelId = state.modelId;
+      const name = $('model-title').textContent;
+      // Deleting a model is irreversible, so it is always confirmed.
+      if (!window.confirm(`Delete the model “${name}”? The documents it learned from are kept.`)) {
+        return;
+      }
+      const deleted = await runModelAction(modelId, 'delete', () =>
+        api(`/api/models/${modelId}`, { method: 'DELETE' }),
+      );
+      if (!deleted) {
+        return;
+      }
+      await refreshModels();
+      // Only the deleted model's own page gives way to the list.
+      if (state.modelId === modelId) {
+        navigate('models');
+        setStatus('Model deleted.');
+      }
+    }),
+  );
+
+  $('try-text').addEventListener('input', () => schedulePrediction());
 
   $('ask-form').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -725,9 +1225,11 @@ function wire() {
     guard(() =>
       busy(submit, 'Asking…', async () => {
         setStatus('');
+        const question = $('question').value;
+        const modelId = $('ask-model').value;
         const result = await api('/api/ask', {
           method: 'POST',
-          body: { question: $('question').value },
+          body: modelId === '' ? { question } : { question, modelId: Number(modelId) },
         });
         renderAnswer(result);
       }),
@@ -798,7 +1300,7 @@ function wire() {
 
   $('delete-account-button').addEventListener('click', () =>
     guard(async () => {
-      if (!window.confirm('Permanently delete your account and every document?')) {
+      if (!window.confirm('Permanently delete your account, every document and every model?')) {
         return;
       }
       await busy($('delete-account-button'), 'Deleting…', async () => {
@@ -818,6 +1320,7 @@ async function boot() {
     showSignedIn(session);
     await refreshIntegrations();
     await refreshDocuments();
+    await refreshModels();
   } catch {
     showSignedOut();
   }

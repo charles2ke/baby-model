@@ -6,9 +6,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
 import { createApp, ROBOTS_TAG, SESSION_COOKIE, parseCookies } from '../../server/src/app.js';
 import { openDatabase } from '../../server/src/lib/db.js';
+import { MAX_MODELS } from '../../server/src/lib/store.js';
 import { generateDataKey } from '../../server/src/lib/crypto.js';
 import type { AppConfig } from '../../server/src/lib/config.js';
-import { NO_ANSWER } from '../../server/src/lib/model.js';
+import { NO_ANSWER, NO_MODEL_ANSWER } from '../../server/src/lib/model.js';
 import { REDACTED } from '../../server/src/lib/text.js';
 
 const PASSWORD = 'a-very-long-password';
@@ -21,6 +22,7 @@ function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     secureCookies: false,
     maxUploadBytes: 64 * 1024,
     sessionTtlMs: 60_000,
+    maxTrainingWords: 10_000,
     ...overrides,
   };
 }
@@ -183,6 +185,8 @@ describe('api', () => {
     await request(app).get('/api/account/export').expect(401);
     await request(app).get('/api/account/sessions').expect(401);
     await request(app).delete('/api/account/sessions/others').expect(401);
+    await request(app).get('/api/models').expect(401);
+    await request(app).post('/api/models/1/predict').send({ text: 'a' }).expect(401);
     await request(app).get('/api/documents').set('Cookie', `${SESSION_COOKIE}=forged`).expect(401);
   });
 
@@ -305,7 +309,10 @@ describe('api', () => {
     const created = await authed(app, 'post', '/api/documents', session)
       .send({ title: 'Notes', category: 'other', content: 'Some private notes.' })
       .expect(201);
-    await authed(app, 'delete', `/api/documents/${created.body.document.id}`, session).expect(200);
+    await authed(app, 'delete', `/api/documents/${created.body.document.id}`, session).expect(200, {
+      ok: true,
+      clearedModels: 0,
+    });
     const list = await authed(app, 'get', '/api/documents', session).expect(200);
     expect(list.body.documents).toEqual([]);
   });
@@ -577,5 +584,198 @@ describe('api', () => {
     await request(limitedApp).get('/api/health').expect(200);
     await request(limitedApp).get('/api/health').expect(200);
     await request(limitedApp).get('/api/health').expect(429);
+  });
+
+  describe('models', () => {
+    async function withDocuments(): Promise<Session> {
+      const session = await register(app, 'user@example.com');
+      await authed(app, 'post', '/api/documents', session)
+        .send({
+          title: 'Payslip',
+          category: 'finance',
+          content: 'Net pay was 4200 EUR in May. The bonus was paid in June.',
+        })
+        .expect(201);
+      await authed(app, 'post', '/api/documents', session)
+        .send({ title: 'Blood panel', category: 'health', content: 'HDL cholesterol was 62 mg/dL.' })
+        .expect(201);
+      return session;
+    }
+
+    it('creates, trains, tries and deletes a model', async () => {
+      const session = await withDocuments();
+      const created = await authed(app, 'post', '/api/models', session)
+        .send({ name: '  Money  ', categories: ['other', 'finance', 'other'] })
+        .expect(201);
+      const { model } = created.body;
+      expect(model).toMatchObject({
+        name: 'Money',
+        categories: ['finance', 'other'],
+        order: 3,
+        status: 'untrained',
+        newDocuments: 1,
+      });
+      await authed(app, 'post', `/api/models/${model.id}/predict`, session)
+        .send({ text: 'Net' })
+        .expect(409);
+
+      const trained = await authed(app, 'post', `/api/models/${model.id}/train`, session).expect(200);
+      expect(trained.body.model).toMatchObject({ status: 'trained', trainedDocuments: 1 });
+      expect(trained.body.model.report).toMatchObject({ documents: 1, sentences: 2, words: 13 });
+
+      const detail = await authed(app, 'get', `/api/models/${model.id}`, session).expect(200);
+      expect(detail.body.model).toEqual(trained.body.model);
+      expect(detail.body.documents.map(({ title }: { title: string }) => title)).toEqual(['Payslip']);
+      const list = await authed(app, 'get', '/api/models', session).expect(200);
+      expect(list.body.models).toEqual([trained.body.model]);
+
+      const next = await authed(app, 'post', `/api/models/${model.id}/predict`, session)
+        .send({ text: 'Net pay ' })
+        .expect(200);
+      expect(next.body.mode).toBe('next');
+      expect(next.body.words[0].word).toBe('was');
+      const completed = await authed(app, 'post', `/api/models/${model.id}/predict`, session)
+        .send({ text: 'The bo' })
+        .expect(200);
+      expect(completed.body).toEqual({ mode: 'complete', words: [{ word: 'bonus', probability: 1 }] });
+
+      await authed(app, 'delete', `/api/models/${model.id}`, session).expect(200, { ok: true });
+      await authed(app, 'get', `/api/models/${model.id}`, session).expect(404);
+      await authed(app, 'delete', `/api/models/${model.id}`, session).expect(404);
+    });
+
+    it('validates model requests', async () => {
+      const session = await withDocuments();
+      for (const body of [
+        { name: '', categories: ['finance'] },
+        { name: 'x'.repeat(81), categories: ['finance'] },
+        { name: 'No categories', categories: [] },
+        { name: 'Unknown category', categories: ['astrology'] },
+        { name: 'Too short a context', categories: ['finance'], order: 1 },
+        { name: 'Too long a context', categories: ['finance'], order: 6 },
+      ]) {
+        await authed(app, 'post', '/api/models', session).send(body).expect(400);
+      }
+      const { body } = await authed(app, 'post', '/api/models', session)
+        .send({ name: 'Money', categories: ['finance'], order: 5 })
+        .expect(201);
+      await authed(app, 'post', `/api/models/${body.model.id}/predict`, session)
+        .send({ text: 'x'.repeat(501) })
+        .expect(400);
+      await authed(app, 'post', `/api/models/${body.model.id}/predict`, session).send({}).expect(400);
+      await authed(app, 'post', '/api/ask', session)
+        .send({ question: 'what was my net pay', modelId: 'one' })
+        .expect(400);
+    });
+
+    it('explains why a model cannot be created or trained', async () => {
+      const smallApp = createApp({
+        config: testConfig({ maxTrainingWords: 5 }),
+        db: openDatabase(':memory:'),
+      });
+      const session = await register(smallApp, 'user@example.com');
+      const { body } = await authed(smallApp, 'post', '/api/models', session)
+        .send({ name: 'Studies', categories: ['education'], order: 2 })
+        .expect(201);
+      const empty = await authed(smallApp, 'post', `/api/models/${body.model.id}/train`, session).expect(422);
+      expect(empty.body.error).toBe(
+        'There are no documents in these categories yet. Add some, then train the model.',
+      );
+      await authed(smallApp, 'post', '/api/documents', session)
+        .send({ title: 'Transcript', category: 'education', content: 'Graduated with distinction in June 2019.' })
+        .expect(201);
+      const large = await authed(smallApp, 'post', `/api/models/${body.model.id}/train`, session).expect(422);
+      expect(large.body.error).toMatch(/^These documents hold more than 5 words/);
+
+      for (let index = 1; index < MAX_MODELS; index += 1) {
+        await authed(smallApp, 'post', '/api/models', session)
+          .send({ name: `Model ${index}`, categories: ['other'] })
+          .expect(201);
+      }
+      const tooMany = await authed(smallApp, 'post', '/api/models', session)
+        .send({ name: 'One too many', categories: ['other'] })
+        .expect(422);
+      expect(tooMany.body.error).toBe(`You can have up to ${MAX_MODELS} models. Delete one before creating another.`);
+    });
+
+    it('answers questions from the documents a model learned from only', async () => {
+      const session = await withDocuments();
+      const { body } = await authed(app, 'post', '/api/models', session)
+        .send({ name: 'Health', categories: ['health'] })
+        .expect(201);
+      const id = body.model.id;
+      await authed(app, 'post', '/api/ask', session)
+        .send({ question: 'what was my cholesterol', modelId: id })
+        .expect(409, { error: 'Train this model before asking it.' });
+      await authed(app, 'post', `/api/models/${id}/train`, session).expect(200);
+
+      const answer = await authed(app, 'post', '/api/ask', session)
+        .send({ question: 'what was my cholesterol', modelId: id })
+        .expect(200);
+      expect(answer.body).toMatchObject({ grounded: true, model: { id, name: 'Health' } });
+      expect(answer.body.citations.map(({ documentTitle }: { documentTitle: string }) => documentTitle)).toEqual([
+        'Blood panel',
+      ]);
+      const outside = await authed(app, 'post', '/api/ask', session)
+        .send({ question: 'what was my net pay', modelId: id })
+        .expect(200);
+      expect(outside.body).toMatchObject({ grounded: false, answer: NO_MODEL_ANSWER, citations: [] });
+      const everything = await authed(app, 'post', '/api/ask', session)
+        .send({ question: 'what was my net pay' })
+        .expect(200);
+      expect(everything.body.grounded).toBe(true);
+      expect(everything.body.model).toBeUndefined();
+    });
+
+    it('clears the models that learned from a deleted document', async () => {
+      const session = await withDocuments();
+      const { body } = await authed(app, 'post', '/api/models', session)
+        .send({ name: 'Health', categories: ['health'] })
+        .expect(201);
+      await authed(app, 'post', `/api/models/${body.model.id}/train`, session).expect(200);
+      const documents = await authed(app, 'get', '/api/documents', session).expect(200);
+      const panel = documents.body.documents.find(({ title }: { title: string }) => title === 'Blood panel');
+      await authed(app, 'delete', `/api/documents/${panel.id}`, session).expect(200, {
+        ok: true,
+        clearedModels: 1,
+      });
+      const detail = await authed(app, 'get', `/api/models/${body.model.id}`, session).expect(200);
+      expect(detail.body).toMatchObject({ model: { status: 'untrained', report: null }, documents: [] });
+    });
+
+    it('never exposes another user models', async () => {
+      const owner = await withDocuments();
+      const intruder = await register(app, 'intruder@example.com');
+      const { body } = await authed(app, 'post', '/api/models', owner)
+        .send({ name: 'Money', categories: ['finance'] })
+        .expect(201);
+      const id = body.model.id;
+      await authed(app, 'post', `/api/models/${id}/train`, owner).expect(200);
+
+      const list = await authed(app, 'get', '/api/models', intruder).expect(200);
+      expect(list.body.models).toEqual([]);
+      await authed(app, 'get', `/api/models/${id}`, intruder).expect(404);
+      await authed(app, 'post', `/api/models/${id}/train`, intruder).expect(404);
+      await authed(app, 'post', `/api/models/${id}/predict`, intruder).send({ text: 'Net ' }).expect(404);
+      await authed(app, 'delete', `/api/models/${id}`, intruder).expect(404);
+      await authed(app, 'post', '/api/ask', intruder)
+        .send({ question: 'what was my net pay', modelId: id })
+        .expect(404);
+      for (const method of ['get', 'delete'] as const) {
+        await authed(app, method, '/api/models/not-a-number', owner).expect(404);
+      }
+      await authed(app, 'post', '/api/models/not-a-number/train', owner).expect(404);
+      await authed(app, 'post', '/api/models/not-a-number/predict', owner).send({ text: '' }).expect(404);
+      await authed(app, 'get', `/api/models/${id}`, owner).expect(200);
+    });
+
+    it('rate limits training', async () => {
+      process.env.TRAIN_RATE_LIMIT = '1';
+      const limitedApp = createApp({ config: testConfig(), db: openDatabase(':memory:') });
+      delete process.env.TRAIN_RATE_LIMIT;
+      const session = await register(limitedApp, 'user@example.com');
+      await authed(limitedApp, 'post', '/api/models/1/train', session).expect(404);
+      await authed(limitedApp, 'post', '/api/models/1/train', session).expect(429);
+    });
   });
 });

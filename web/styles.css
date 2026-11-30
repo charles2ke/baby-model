@@ -481,15 +481,136 @@ a.document-title:focus-visible {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-.account-section {
+.account-section,
+.page-section {
   margin-top: 1.5rem;
   padding-top: 1.25rem;
   border-top: 1px solid var(--line);
 }
 
-.account-section h2 {
+.account-section h2,
+.page-section h2 {
   margin: 0;
   font-size: 1.05rem;
+}
+
+/* Category checkboxes for a model: the whole row is the touch target. */
+.choices {
+  min-width: 0;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  padding: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.choice-grid {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+label.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.9rem;
+  margin: 0;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+label.choice:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+label.choice input {
+  flex: 0 0 auto;
+  width: 1.15rem;
+  height: 1.15rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.choice-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* A model's training report: a few figures that read at a glance. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin: 0.9rem 0 0;
+}
+
+.stats div {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.stats dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.stats dd {
+  margin: 0.1rem 0 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-section textarea {
+  font-size: 1.05rem;
+}
+
+/* Suggested words, each a tap away from being written into the text. */
+.suggestions {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+button.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-height: 2.6rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--text);
+}
+
+.chip-probability {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .documents {
@@ -545,6 +666,13 @@ a.document-title:focus-visible {
   color: var(--accent);
 }
 
+/* A model that cannot answer, or misses new documents, until it is trained. */
+.badge.pending {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--muted);
+}
+
 /* Bottom tab bar on phones; a top-aligned row on wider screens. */
 .tabbar {
   position: fixed;
@@ -598,6 +726,24 @@ a.document-title:focus-visible {
   width: 1px;
   margin: 0.5rem 0.25rem;
   background: var(--line);
+}
+
+/* Five tabs share the narrowest phones, so their labels tighten up to fit. */
+@media (max-width: 22.5rem) {
+  .tabbar {
+    gap: 0.15rem;
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
+  }
+
+  .tab {
+    padding: 0.4rem 0.15rem;
+    font-size: 0.8rem;
+  }
+
+  .tab-divider {
+    margin: 0.5rem 0.15rem;
+  }
 }
 
 footer {
@@ -656,6 +802,14 @@ footer {
 
   .filters {
     grid-template-columns: 2fr 1fr;
+  }
+
+  .choice-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   button.primary-cta {

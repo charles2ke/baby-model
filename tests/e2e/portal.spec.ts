@@ -45,6 +45,24 @@ async function addDocument(
   await expect(page.getByText(title)).toBeVisible();
 }
 
+/**
+ * Holds requests until released, as a slow connection or a long job would, so
+ * a test can move to another page before the reply lands.
+ */
+async function holdRequests(page: Page, url: string, method: string): Promise<() => void> {
+  let release = (): void => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(url, async (route) => {
+    if (route.request().method() === method) {
+      await released;
+    }
+    await route.continue();
+  });
+  return release;
+}
+
 test('a user signs up, stores documents and gets grounded answers', async ({ page }) => {
   await page.goto('/');
   // Signed-out visitors only ever get the sign-in page, without the tab bar.
@@ -173,6 +191,17 @@ test('every page does one thing and works on a small mobile screen', async ({ pa
   // The tab bar stays reachable at the bottom of the small screen.
   await expect(page.locator('#tabbar')).toBeVisible();
   await expect(page.locator('#tab-ask')).toHaveAttribute('aria-current', 'page');
+
+  // Even the narrowest phones fit all five tabs, each wide enough to tap.
+  await page.setViewportSize({ width: 320, height: 640 });
+  const tabs = await page.locator('#tabbar .tab').evaluateAll((links) =>
+    links.map((link) => ({ width: link.clientWidth, clipped: link.scrollWidth > link.clientWidth })),
+  );
+  expect(tabs).toHaveLength(5);
+  for (const { width, clipped } of tabs) {
+    expect(clipped).toBe(false);
+    expect(width).toBeGreaterThanOrEqual(44);
+  }
 });
 
 test('the sign-in password can be revealed before submitting', async ({ page }) => {
@@ -440,4 +469,352 @@ test('a user can sign out other sessions and change the password', async ({ page
   await expect(page.locator('#status')).toHaveText('Invalid credentials');
   await signIn(page, email, NEW_PASSWORD);
   await expect(page.getByRole('heading', { name: 'Ask your documents' })).toBeVisible();
+});
+
+test('a user creates a small language model, trains it, tries it and asks it', async ({ page }) => {
+  await signUp(page, uniqueEmail('slm'));
+  await addDocument(
+    page,
+    'Mortgage notes',
+    'finance',
+    [
+      'The mortgage on the apartment is fixed at 3.4 percent until 2031.',
+      'The monthly repayment is 1450 EUR.',
+      'The repayment is taken on the first day of each month.',
+      'The mortgage was taken out with Harbour Bank in 2021.',
+      'The original loan was 320000 EUR over 30 years.',
+      'The outstanding balance in January 2025 was 291000 EUR.',
+      'Overpayments of up to 10 percent a year are allowed without a fee.',
+      'An overpayment of 5000 EUR was made in March 2024.',
+      'The fixed rate ends in June 2031.',
+      'After that the rate becomes variable.',
+      'The apartment was valued at 410000 EUR in 2024.',
+      'Home insurance is required by the mortgage terms.',
+    ].join(' '),
+  );
+  await addDocument(
+    page,
+    'Payslip March',
+    'finance',
+    'Net pay for March was 4200 EUR. The bonus was paid in June.',
+  );
+  await addDocument(page, 'Blood panel', 'health', 'HDL cholesterol was 62 mg/dL.');
+
+  // The Ask page only offers a choice of model once there is one.
+  await openTab(page, 'Ask');
+  await expect(page.getByLabel('Answer from')).toBeHidden();
+
+  await openTab(page, 'Models');
+  await expect(page.locator('#model-list')).toContainText('No models yet');
+  await page.getByLabel('Name', { exact: true }).fill('Money');
+  await page.getByLabel('Finance').check();
+  await expect(page.getByLabel('Finance')).toHaveAccessibleName(/^Finance\s*2 documents$/);
+  await page.screenshot({ path: `${SHOTS}/17-create-model.png`, fullPage: true, animations: 'disabled' });
+  await page.getByRole('button', { name: 'Create model' }).click();
+
+  const modelPage = page.locator('#model-page');
+  await expect(modelPage.getByRole('heading', { name: 'Money' })).toBeVisible();
+  await expect(page.locator('#model-notice')).toHaveText(
+    'This model is not trained. Train it to learn from the 2 documents in its categories.',
+  );
+  await expect(page.getByRole('button', { name: 'Ask this model' })).toBeHidden();
+  await page.getByRole('button', { name: 'Train model' }).click();
+  await expect(page.locator('#status')).toHaveText(/^Trained on 2 documents and \d+ words\.$/);
+  await expect(page.locator('#model-notice')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeVisible();
+  await expect(page.locator('#report-stats')).toContainText('Perplexity');
+  await expect(page.locator('#report-note')).toContainText('held out of training');
+  // It learned from its own category only.
+  await expect(page.locator('#model-documents')).toContainText('Mortgage notes');
+  await expect(page.locator('#model-documents')).not.toContainText('Blood panel');
+
+  // Trying it suggests the next word, or finishes the word being typed.
+  const tryIt = page.getByLabel('Start a sentence and the model suggests how it goes on');
+  await tryIt.fill('The monthly ');
+  await expect(page.locator('#suggestions-label')).toHaveText('Next word');
+  await expect(page.locator('#suggestions li').first()).toContainText('repayment');
+  await tryIt.fill('The monthly repayment is 1450 EUR. The mort');
+  await expect(page.locator('#suggestions-label')).toHaveText('Finish the word with');
+  await page.getByRole('button', { name: /^mortgage,/ }).click();
+  await expect(tryIt).toHaveValue('The monthly repayment is 1450 EUR. The mortgage ');
+  await expect(page.locator('#suggestions-label')).toHaveText('Next word');
+  await page.screenshot({
+    path: `${SHOTS}/18-train-and-try-model.png`,
+    fullPage: true,
+    animations: 'disabled',
+  });
+
+  // A model answers only from the documents it learned from, quoted and cited.
+  await page.getByRole('button', { name: 'Ask this model' }).click();
+  await expect(page.getByRole('heading', { name: 'Ask your documents' })).toBeVisible();
+  await expect(page.locator('#ask-model option:checked')).toHaveText('Money');
+  await page.getByLabel('Question').fill('What is the monthly repayment?');
+  await page.getByRole('button', { name: 'Ask' }).click();
+  await expect(page.locator('#answer h2')).toHaveText('Answer from Money');
+  await expect(page.locator('#answer')).toContainText('The monthly repayment is 1450 EUR.');
+  await expect(page.locator('.citations')).toContainText('Mortgage notes');
+  await page.screenshot({ path: `${SHOTS}/19-ask-a-model.png`, fullPage: true, animations: 'disabled' });
+
+  await page.getByLabel('Question').fill('What was my HDL cholesterol?');
+  await page.getByRole('button', { name: 'Ask' }).click();
+  await expect(page.locator('#answer h2')).toHaveText('No grounded answer from Money');
+  await expect(page.locator('#answer')).toContainText('can only answer from the documents it learned from');
+  await page.getByLabel('Answer from').selectOption({ label: 'All my documents' });
+  await page.getByRole('button', { name: 'Ask' }).click();
+  await expect(page.locator('#answer')).toContainText('62 mg/dL');
+
+  // A model cannot keep what it learned from a deleted document.
+  await openTab(page, 'Documents');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Delete Payslip March' }).click();
+  await expect(page.locator('#status')).toHaveText(
+    'Document deleted. 1 model that learned from it was cleared and needs training again.',
+  );
+  await openTab(page, 'Ask');
+  await expect(page.locator('#ask-model option', { hasText: 'Money' })).toBeDisabled();
+  await openTab(page, 'Models');
+  await expect(page.locator('#model-list')).toContainText('Not trained');
+
+  await page.getByRole('link', { name: 'Money' }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Delete model' }).click();
+  await expect(page.getByRole('heading', { name: 'Your models' })).toBeVisible();
+  await expect(page.locator('#status')).toHaveText('Model deleted.');
+  await expect(page.locator('#model-list')).toContainText('No models yet');
+});
+
+test('completions replace the original span of a normalized word', async ({ page }) => {
+  await signUp(page, uniqueEmail('normalized-completion'));
+  await addDocument(page, 'Completion vocabulary', 'finance', 'secret café office repayment $123.45 kg');
+  await openTab(page, 'Models');
+  await page.getByLabel('Name', { exact: true }).fill('Words');
+  await page.getByLabel('Finance').check();
+  await page.getByRole('button', { name: 'Create model' }).click();
+  await page.getByRole('button', { name: 'Train model' }).click();
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+
+  const field = page.getByLabel('Start a sentence and the model suggests how it goes on');
+  for (const [input, word, expected] of [
+    ['The sec\u200Bret', 'secret', 'The secret '],
+    ['The sec\u200Bret\uFEFF', 'secret', 'The secret '],
+    ['The ＳＥＣ', 'secret', 'The secret '],
+    ['The cafe\u0301', 'café', 'The café '],
+    ['The oﬃ', 'office', 'The office '],
+    ['The ＄１２３', '$123.45', 'The $123.45 '],
+    ['The ㏆', 'kg', 'The kg '],
+    ['The 😀sec\u200Bret', 'secret', 'The 😀secret '],
+    ['The\u00A0sec', 'secret', 'The\u00A0secret '],
+    ['The monthly rep', 'repayment', 'The monthly repayment '],
+    [`${'a'.repeat(490)} sec\u200Bret`, 'secret', `${'a'.repeat(490)} secret `],
+  ]) {
+    await field.fill(input);
+    await expect(page.locator('#suggestions-label')).toHaveText('Finish the word with');
+    await page.getByRole('button', { name: new RegExp(`^${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},`) }).click();
+    await expect(field).toHaveValue(expected);
+  }
+});
+
+test('a slow training or deletion stays with its own model when another is opened', async ({ page }) => {
+  await signUp(page, uniqueEmail('slm-pages'));
+  await addDocument(page, 'Payslip March', 'finance', 'Net pay for March was 4200 EUR.');
+  await addDocument(page, 'Blood panel', 'health', 'HDL cholesterol was 62 mg/dL.');
+  const modelPage = page.locator('#model-page');
+  const status = page.locator('#status');
+  const moneyBadge = page.locator('#model-list li', { hasText: 'Money' }).locator('.badge');
+
+  /** Creates a model and returns its id, read from the address of the page it opens. */
+  async function createModel(name: string, category: string): Promise<string> {
+    await openTab(page, 'Models');
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByLabel(category).check();
+    await page.getByRole('button', { name: 'Create model' }).click();
+    await expect(modelPage.getByRole('heading', { name })).toBeVisible();
+    return page.url().replace(/^.*#\/models\//, '');
+  }
+
+  /** Opens a model the way a visitor would: back to the list, then its name. */
+  async function openModel(name: string): Promise<void> {
+    await page.getByRole('link', { name: 'All models' }).click();
+    await page.getByRole('link', { name, exact: true }).click();
+    await expect(modelPage.getByRole('heading', { name })).toBeVisible();
+  }
+
+  const healthId = await createModel('Health', 'Health');
+  await page.getByRole('button', { name: 'Train model' }).click();
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+  const moneyId = await createModel('Money', 'Finance');
+
+  // Money is still training when Health is opened.
+  const finishTraining = await holdRequests(page, `**/api/models/${moneyId}/train`, 'POST');
+  await page.getByRole('button', { name: 'Train model' }).click();
+  await expect(page.getByRole('button', { name: 'Training…' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Delete model' })).toBeDisabled();
+  await openModel('Health');
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Delete model' })).toBeEnabled();
+  await openModel('Money');
+  await expect(page.getByRole('button', { name: 'Training…' })).toBeDisabled();
+  await openModel('Health');
+  const trainingReply = page.waitForResponse(`**/api/models/${moneyId}/train`);
+  finishTraining();
+  await trainingReply;
+  // Finishing refreshes the model list, which marks when the reply was handled.
+  await expect(moneyBadge).toHaveText('Trained');
+  // The news is about Money, so Health's page is left as it was.
+  await expect(status).toHaveText('');
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+  await openModel('Money');
+  await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+
+  // Nor does deleting Money take Health's page away.
+  const finishDeletion = await holdRequests(page, `**/api/models/${moneyId}`, 'DELETE');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Delete model' }).click();
+  await expect(page.getByRole('button', { name: 'Deleting…' })).toBeDisabled();
+  await openModel('Health');
+  await expect(page.getByRole('button', { name: 'Delete model' })).toBeEnabled();
+  const deletionReply = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/models/${moneyId}`) && response.request().method() === 'DELETE',
+  );
+  finishDeletion();
+  await deletionReply;
+  await expect(moneyBadge).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`#/models/${healthId}$`));
+  await expect(modelPage.getByRole('heading', { name: 'Health' })).toBeVisible();
+  await expect(status).toHaveText('');
+});
+
+test('model lists from an old session are discarded after sign out and account change', async ({ page }) => {
+  await signUp(page, uniqueEmail('old-model-session'));
+  await openTab(page, 'Models');
+  await page.getByLabel('Name', { exact: true }).fill('Private model');
+  await page.getByLabel('Finance').check();
+  await page.getByRole('button', { name: 'Create model' }).click();
+  await expect(page.locator('#model-title')).toHaveText('Private model');
+
+  const releases: Array<() => void> = [];
+  let received = 0;
+  await page.route('**/api/models', async (route) => {
+    if (route.request().method() !== 'GET' || received >= 2) {
+      await route.continue();
+      return;
+    }
+    received += 1;
+    const response = await route.fetch();
+    await new Promise<void>((resolve) => releases.push(resolve));
+    await route.fulfill({ response });
+  });
+  await openTab(page, 'Models');
+  await expect.poll(() => releases.length).toBe(1);
+  await openTab(page, 'Ask');
+  await openTab(page, 'Models');
+  await expect.poll(() => releases.length).toBe(2);
+
+  await openTab(page, 'Account');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: /Sign in or create/ })).toBeVisible();
+  const firstReply = page.waitForResponse((response) => response.url().endsWith('/api/models'));
+  releases[0]();
+  await firstReply;
+  await page.waitForTimeout(100);
+  await expect(page.locator('#model-list')).not.toContainText('Private model');
+
+  await page.getByLabel('Email').fill(uniqueEmail('new-model-session'));
+  await page.getByLabel('Password (minimum 12 characters)').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Ask your documents' })).toBeVisible();
+  await expect(page.getByLabel('Answer from')).toBeHidden();
+  const secondReply = page.waitForResponse((response) => response.url().endsWith('/api/models'));
+  releases[1]();
+  await secondReply;
+  await page.waitForTimeout(100);
+  await expect(page.getByLabel('Answer from')).toBeHidden();
+  await openTab(page, 'Models');
+  await expect(page.locator('#model-list')).not.toContainText('Private model');
+});
+
+test('obsolete predictions and errors do not affect the current input or model', async ({ page }) => {
+  await signUp(page, uniqueEmail('prediction-races'));
+  await addDocument(page, 'Notes', 'finance', 'The monthly repayment is due.');
+  for (const name of ['First model', 'Second model']) {
+    await openTab(page, 'Models');
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await page.getByLabel('Finance').check();
+    await page.getByRole('button', { name: 'Create model' }).click();
+    await expect(page.locator('#model-title')).toHaveText(name);
+    await page.getByRole('button', { name: 'Train model' }).click();
+    await expect(page.getByRole('button', { name: 'Retrain model' })).toBeEnabled();
+  }
+  await page.getByRole('link', { name: 'All models' }).click();
+  await page.getByRole('link', { name: 'First model', exact: true }).click();
+  await expect(page.locator('#model-title')).toHaveText('First model');
+  const tryIt = page.getByLabel('Start a sentence and the model suggests how it goes on');
+  const label = page.locator('#suggestions-label');
+  const chips = page.locator('#suggestions li');
+  await tryIt.fill('The monthly ');
+  await expect(chips.first()).toContainText('repayment');
+
+  let release = (): void => {};
+  let received = (): void => {};
+  let requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  let responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/models/*/predict', async (route) => {
+    const { text } = route.request().postDataJSON();
+    if (text.startsWith('delayed')) {
+      received();
+      await responseReleased;
+      await route.fulfill(text.includes('error')
+        ? { status: 500, json: { error: 'Old prediction failed' } }
+        : { json: { mode: 'complete', words: [{ word: 'obsolete', probability: 1 }] } });
+    } else if (text === 'current error') {
+      await route.fulfill({ status: 500, json: { error: 'Current prediction failed' } });
+    } else {
+      await route.fulfill({ json: { mode: 'next', words: [{ word: 'fresh', probability: 1 }] } });
+    }
+  });
+  await page.clock.install();
+  await tryIt.fill('delayed success');
+  await expect(chips).toHaveCount(0);
+  await expect(label).toHaveText('');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await tryIt.fill('new input');
+  const oldReply = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await oldReply;
+  await expect(chips).toHaveCount(0);
+  await expect(label).toHaveText('');
+  await page.clock.fastForward(250);
+  await expect(chips.first()).toContainText('fresh');
+
+  requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await tryIt.fill('delayed error');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await tryIt.fill('newer input');
+  const oldError = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await oldError;
+  await page.clock.fastForward(250);
+  await expect(chips.first()).toContainText('fresh');
+  await expect(page.locator('#status')).not.toContainText('Old prediction failed');
+
+  requestReceived = new Promise<void>((resolve) => { received = resolve; });
+  responseReleased = new Promise<void>((resolve) => { release = resolve; });
+  await tryIt.fill('delayed error for model');
+  await page.clock.fastForward(250);
+  await requestReceived;
+  await page.getByRole('link', { name: 'All models' }).click();
+  await page.getByRole('link', { name: 'Second model', exact: true }).click();
+  await expect(page.locator('#model-title')).toHaveText('Second model');
+  const otherModelError = page.waitForResponse((response) => response.url().endsWith('/predict'));
+  release();
+  await otherModelError;
+  await page.waitForTimeout(100);
+  await expect(page.locator('#status')).not.toContainText('Old prediction failed');
+  await tryIt.fill('current error');
+  await page.clock.fastForward(250);
+  await expect(page.locator('#status')).toHaveText('Current prediction failed');
 });

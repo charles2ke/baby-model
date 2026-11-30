@@ -10,8 +10,9 @@ import { loadConfig, type AppConfig } from './lib/config.js';
 import { openDatabase, type Db } from './lib/db.js';
 import { CATEGORIES, Store, type UserRow, type Category } from './lib/store.js';
 import { IntegrationError, getIntegration, listIntegrations, runIntegration } from './lib/integrations.js';
-import { answerQuestion } from './lib/model.js';
+import { answerQuestion, NO_MODEL_ANSWER } from './lib/model.js';
 import { listSkills } from './lib/skills.js';
+import { DEFAULT_ORDER, LanguageModelError, MAX_ORDER, MIN_ORDER } from './lib/slm.js';
 import { isPlainText } from './lib/text.js';
 import { safeEqual } from './lib/crypto.js';
 
@@ -42,7 +43,22 @@ const documentSchema = z.object({
   content: z.string().min(1),
 });
 
-const questionSchema = z.object({ question: z.string().trim().min(3).max(500) });
+const questionSchema = z.object({
+  question: z.string().trim().min(3).max(500),
+  modelId: z.number().int().positive().optional(),
+});
+
+const modelSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  categories: z
+    .array(z.enum(CATEGORIES))
+    .min(1)
+    .max(CATEGORIES.length)
+    .transform((chosen) => CATEGORIES.filter((category) => chosen.includes(category))),
+  order: z.number().int().min(MIN_ORDER).max(MAX_ORDER).default(DEFAULT_ORDER),
+});
+
+const predictSchema = z.object({ text: z.string().max(500) });
 
 const importSchema = z.object({
   content: z.string().min(1),
@@ -143,6 +159,16 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many questions, please try again shortly.' },
+  });
+
+  // Training holds the server for up to a second or so, bounded by
+  // MAX_TRAINING_WORDS, so it is limited separately from other requests.
+  const trainLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: Number(process.env.TRAIN_RATE_LIMIT ?? 10),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many training runs, please try again shortly.' },
   });
 
   const authLimiter = rateLimit({
@@ -356,11 +382,12 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
 
   app.delete('/api/documents/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id) || !store.deleteDocument(req.user as UserRow, id)) {
+    const deleted = Number.isInteger(id) ? store.deleteDocument(req.user as UserRow, id) : undefined;
+    if (!deleted) {
       res.status(404).json({ error: 'Document not found' });
       return;
     }
-    res.json({ ok: true });
+    res.json({ ok: true, clearedModels: deleted.clearedModels });
   });
 
   app.post('/api/ask', askLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
@@ -370,9 +397,106 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
       return;
     }
     const user = req.user as UserRow;
-    const result = answerQuestion(parsed.data.question, store.chunksForUser(user));
-    store.audit(user.id, 'model.ask');
-    res.json(result);
+    const { question, modelId } = parsed.data;
+    if (modelId === undefined) {
+      const result = answerQuestion(question, store.chunksForUser(user));
+      store.audit(user.id, 'model.ask');
+      res.json(result);
+      return;
+    }
+    // A model answers only from the documents it learned from, quoted and
+    // cited exactly as an answer from every document would be.
+    const model = store.getModel(user.id, modelId);
+    if (!model) {
+      res.status(404).json({ error: 'Model not found' });
+      return;
+    }
+    if (model.status === 'untrained') {
+      res.status(409).json({ error: 'Train this model before asking it.' });
+      return;
+    }
+    const result = answerQuestion(
+      question,
+      store.chunksForModel(user, modelId),
+      undefined,
+      NO_MODEL_ANSWER,
+    );
+    store.audit(user.id, 'model.ask', `model=${modelId}`);
+    res.json({ ...result, model: { id: model.id, name: model.name } });
+  });
+
+  app.get('/api/models', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ models: store.listModels((req.user as UserRow).id) });
+  });
+
+  app.post('/api/models', requireAuth, (req: AuthenticatedRequest, res) => {
+    const parsed = modelSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: `A name, at least one category and a context of ${MIN_ORDER - 1} to ${MAX_ORDER - 1} words are required`,
+      });
+      return;
+    }
+    const { name, categories, order } = parsed.data;
+    res.status(201).json({ model: store.createModel((req.user as UserRow).id, name, categories, order) });
+  });
+
+  app.get('/api/models/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const userId = (req.user as UserRow).id;
+    const id = Number(req.params.id);
+    const model = Number.isInteger(id) ? store.getModel(userId, id) : undefined;
+    if (!model) {
+      res.status(404).json({ error: 'Model not found' });
+      return;
+    }
+    res.json({ model, documents: store.modelDocuments(userId, id) });
+  });
+
+  app.delete('/api/models/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || !store.deleteModel((req.user as UserRow).id, id)) {
+      res.status(404).json({ error: 'Model not found' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  /**
+   * Trains a model in this process on the documents in its categories. A
+   * request the model cannot be trained for, such as one over the word limit,
+   * is answered with 422 and an explanation by the error handler.
+   */
+  app.post('/api/models/:id/train', trainLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const model = Number.isInteger(id)
+      ? store.trainModel(req.user as UserRow, id, config.maxTrainingWords)
+      : undefined;
+    if (!model) {
+      res.status(404).json({ error: 'Model not found' });
+      return;
+    }
+    res.json({ model });
+  });
+
+  app.post('/api/models/:id/predict', requireAuth, (req: AuthenticatedRequest, res) => {
+    const parsed = predictSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Text of at most 500 characters is required' });
+      return;
+    }
+    const user = req.user as UserRow;
+    const id = Number(req.params.id);
+    const model = Number.isInteger(id) ? store.getModel(user.id, id) : undefined;
+    if (!model) {
+      res.status(404).json({ error: 'Model not found' });
+      return;
+    }
+    const language = store.loadModel(user, id);
+    if (!language) {
+      res.status(409).json({ error: 'Train this model before trying it.' });
+      return;
+    }
+    res.json(language.predict(parsed.data.text));
   });
 
   app.get('/api/account/export', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -434,6 +558,10 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof LanguageModelError) {
+      res.status(422).json({ error: error.message });
+      return;
+    }
     const status = error instanceof multer.MulterError ? 413 : 400;
     res.status(status).json({ error: status === 413 ? 'Upload too large' : 'Request could not be processed' });
   });
