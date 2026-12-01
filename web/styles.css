@@ -689,7 +689,8 @@ button.chip {
 }
 
 .tab {
-  flex: 1 1 0;
+  /* Every tab starts as a 44px touch target, then shares out the rest. */
+  flex: 1 1 2.75rem;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -711,7 +712,7 @@ button.chip {
 
 /* The Ask tab is the standout call to action, split off from the rest. */
 .tab-primary {
-  flex: 1.25 1 0;
+  flex: 1.25 1 2.75rem;
   background: linear-gradient(180deg, var(--accent), var(--accent-strong));
   color: var(--accent-contrast);
 }
@@ -728,8 +729,11 @@ button.chip {
   background: var(--line);
 }
 
-/* Five tabs share the narrowest phones, so their labels tighten up to fit. */
-@media (max-width: 22.5rem) {
+/*
+ * Five tabs share a phone's width, so they tighten up to fit. Wide fonts such
+ * as DejaVu Sans, common on Linux, need about 380px for the roomier spacing.
+ */
+@media (max-width: 25rem) {
   .tabbar {
     gap: 0.15rem;
     padding-left: 0.35rem;
@@ -738,11 +742,17 @@ button.chip {
 
   .tab {
     padding: 0.4rem 0.15rem;
-    font-size: 0.8rem;
   }
 
   .tab-divider {
     margin: 0.5rem 0.15rem;
+  }
+}
+
+/* The narrowest phones also need smaller labels. */
+@media (max-width: 22.5rem) {
+  .tab {
+    font-size: 0.75rem;
   }
 }
 
