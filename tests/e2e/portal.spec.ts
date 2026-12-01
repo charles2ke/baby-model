@@ -192,15 +192,22 @@ test('every page does one thing and works on a small mobile screen', async ({ pa
   await expect(page.locator('#tabbar')).toBeVisible();
   await expect(page.locator('#tab-ask')).toHaveAttribute('aria-current', 'page');
 
-  // Even the narrowest phones fit all five tabs, each wide enough to tap.
-  await page.setViewportSize({ width: 320, height: 640 });
-  const tabs = await page.locator('#tabbar .tab').evaluateAll((links) =>
-    links.map((link) => ({ width: link.clientWidth, clipped: link.scrollWidth > link.clientWidth })),
-  );
-  expect(tabs).toHaveLength(5);
-  for (const { width, clipped } of tabs) {
-    expect(clipped).toBe(false);
-    expect(width).toBeGreaterThanOrEqual(44);
+  // Phones down to the narrowest fit all five tabs, each wide enough to tap,
+  // even in a wide font such as DejaVu Sans, which CI's Ubuntu runners use.
+  for (const viewport of [320, 375]) {
+    await page.setViewportSize({ width: viewport, height: 640 });
+    const tabs = await page.locator('#tabbar .tab').evaluateAll((links) =>
+      links.map((link) => ({
+        name: link.textContent,
+        width: link.clientWidth,
+        clipped: link.scrollWidth > link.clientWidth,
+      })),
+    );
+    expect(tabs).toHaveLength(5);
+    for (const { name, width, clipped } of tabs) {
+      expect(clipped, `${name} tab at ${viewport}px`).toBe(false);
+      expect(width, `${name} tab at ${viewport}px`).toBeGreaterThanOrEqual(44);
+    }
   }
 });
 
