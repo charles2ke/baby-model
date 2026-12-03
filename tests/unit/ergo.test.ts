@@ -135,7 +135,7 @@ describe('askErgo', () => {
   });
 
   it('refuses when Ergo finds no answer in the passages', async () => {
-    for (const reply of [NOT_IN_DOCUMENTS, 'not in documents.']) {
+    for (const reply of [NOT_IN_DOCUMENTS, 'not in documents.', '  Not_In_Documents!  ']) {
       const { fetchImpl } = fakeFetch(() => completion(reply));
       expect(await askErgo('when was the bonus paid', CHUNKS, CONFIG, 'Not in these documents.', fetchImpl)).toEqual({
         status: 'refused',
@@ -147,6 +147,13 @@ describe('askErgo', () => {
         },
       });
     }
+  });
+
+  it('accepts a cited answer that mentions the refusal sentinel', async () => {
+    const text = 'The validation flag is NOT_IN_DOCUMENTS [1].';
+    const { fetchImpl } = fakeFetch(() => completion(text));
+    const result = await askErgo('when was the bonus paid', CHUNKS, CONFIG, NO_ANSWER, fetchImpl);
+    expect(result).toMatchObject({ status: 'answered', answer: { answer: text, grounded: true } });
   });
 
   it('never asks Ergo a question that no document matches', async () => {

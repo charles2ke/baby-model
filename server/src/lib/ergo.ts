@@ -64,7 +64,7 @@ const replySchema = z.object({
 const CITATION = /\[(\s*\d[\d\s,;–-]*)\]/g;
 
 /** The refusal sentinel, also when a reply spells it with spaces or in lower case. */
-const REFUSAL = /NOT[_\s]IN[_\s]DOCUMENTS/i;
+const REFUSAL = /^NOT[_\s]IN[_\s]DOCUMENTS[.!?]?$/i;
 
 function passageText(chunk: IndexedChunk): string {
   // Sentences are joined by spaces, as answers quote them, so instruction-like
