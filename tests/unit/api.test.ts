@@ -915,5 +915,41 @@ describe('api', () => {
       expect(prompts[0]).not.toContain('Net pay');
       expect(askAudits(ergoApp)).toEqual([`model=${id} ergo=answered`]);
     });
+
+    it.each([false, true])('discards a pending answer after account erasure (model: %s)', async (useModel) => {
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => { release = resolve; });
+      const fetchImpl = (async () => {
+        markStarted();
+        await released;
+        return completion('Your HDL cholesterol was 62 mg/dL [1].')();
+      }) as typeof fetch;
+      const ergoApp = createApp({ config: testConfig({ ergo: ERGO }), db: openDatabase(':memory:'), fetch: fetchImpl });
+      const session = await withDocuments(ergoApp);
+      let modelId: number | undefined;
+      if (useModel) {
+        const { body } = await authed(ergoApp, 'post', '/api/models', session)
+          .send({ name: 'Health', categories: ['health'] })
+          .expect(201);
+        modelId = body.model.id;
+        await authed(ergoApp, 'post', `/api/models/${modelId}/train`, session).expect(200);
+      }
+      const pending = authed(ergoApp, 'post', '/api/ask', session)
+        .send({ question: 'what was my cholesterol', modelId })
+        .then((response) => response);
+      await started;
+      try {
+        await authed(ergoApp, 'delete', '/api/account', session).expect(200);
+      } finally {
+        release();
+      }
+      const response = await pending;
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual({ error: 'Authentication required' });
+      expect(askAudits(ergoApp)).toEqual([]);
+      expect(ergoApp.locals.db.prepare('SELECT user_id FROM audit_log WHERE user_id IS NOT NULL').all()).toEqual([]);
+    });
   });
 });

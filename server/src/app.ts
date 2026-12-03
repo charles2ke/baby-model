@@ -440,6 +440,10 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
     const { question, modelId } = parsed.data;
     if (modelId === undefined) {
       const { answer, audit } = await answerFrom(question, store.chunksForUser(user), NO_ANSWER);
+      if (!store.getUserById(user.id)) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
       store.audit(user.id, 'model.ask', audit);
       res.json(answer);
       return;
@@ -460,6 +464,10 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
       store.chunksForModel(user, modelId),
       NO_MODEL_ANSWER,
     );
+    if (!store.getUserById(user.id)) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
     store.audit(user.id, 'model.ask', [`model=${modelId}`, audit].filter(Boolean).join(' '));
     res.json({ ...answer, model: { id: model.id, name: model.name } });
   });
