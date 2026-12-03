@@ -415,6 +415,7 @@ test('documents can be searched, filtered and opened where an answer quoted them
   await expect(page.locator('#reader-content mark')).toHaveText(['Blood type: O positive']);
   await expect(page.locator('#reader-content')).toContainText('Allergies: penicillin');
   await expect(page.locator('#reader-note')).toBeVisible();
+  await expect(page.locator('#reader-note')).toHaveText('The passage your answer quoted is highlighted.');
   // Only the document is in the address; what was quoted from it stays in memory.
   expect(new URL(page.url()).hash).toMatch(/^#\/documents\/\d+$/);
   await page.screenshot({ path: `${SHOTS}/14-document-reader.png`, fullPage: true, animations: 'disabled' });
@@ -885,9 +886,11 @@ test.describe('with Amazon Ergo configured', () => {
     expect(prompts.at(-1)).toContain('[1] Annual blood panel 2024 (health)');
     expect(prompts.at(-1)).not.toContain('mortgage');
 
-    // The citation opens the passage Ergo read, highlighted.
+    // The citation opens the passage Ergo read, highlighted, and says it was cited, not quoted.
     await answer.getByRole('link', { name: 'Annual blood panel 2024' }).click();
     await expect(page.locator('#reader-content mark')).toHaveCount(3);
+    await expect(page.locator('#reader-note')).toBeVisible();
+    await expect(page.locator('#reader-note')).toHaveText('The passage your answer cited is highlighted.');
 
     try {
       await request.post(`${FAKE_ERGO}/__mode`, { data: { mode: 'refuse' } });

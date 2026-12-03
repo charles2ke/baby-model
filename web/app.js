@@ -548,9 +548,9 @@ function fillReader(text, excerpt) {
   return quoted.length > 0 ? $('reader-content').querySelector('mark') : null;
 }
 
-/** Opens a stored document, highlighting what the answer it was cited in quoted. */
+/** Opens a stored document, highlighting what the answer it was cited in quoted or drew on. */
 async function openDocument(documentId) {
-  const excerpt = state.highlight?.documentId === documentId ? state.highlight.excerpt : '';
+  const highlight = state.highlight?.documentId === documentId ? state.highlight : undefined;
   closeDocument();
   state.readerId = documentId;
   $('reader-title').textContent = 'Opening document…';
@@ -570,7 +570,11 @@ async function openDocument(documentId) {
   $('reader-meta').textContent = [stored.category, formatBytes(stored.byteSize), added && `added ${added}`]
     .filter(Boolean)
     .join(' · ');
-  const first = fillReader(stored.content, excerpt);
+  const first = fillReader(stored.content, highlight?.excerpt ?? '');
+  // An answer Amazon Ergo wrote drew on the passage rather than quoting it.
+  $('reader-note').textContent = highlight?.written
+    ? 'The passage your answer cited is highlighted.'
+    : 'The passage your answer quoted is highlighted.';
   $('reader-note').hidden = first === null;
   first?.scrollIntoView({ block: 'center' });
 }
@@ -1044,9 +1048,14 @@ function renderAnswer(result) {
       const link = document.createElement('a');
       link.href = `#/documents/${citation.documentId}`;
       link.textContent = citation.documentTitle;
-      // The reader then marks the sentences this citation quoted.
+      // The reader then marks the sentences this citation quoted, or the whole
+      // passage when Ergo wrote the answer from it.
       link.addEventListener('click', () => {
-        state.highlight = { documentId: citation.documentId, excerpt: citation.excerpt };
+        state.highlight = {
+          documentId: citation.documentId,
+          excerpt: citation.excerpt,
+          written: citation.number !== undefined,
+        };
       });
       item.append(
         link,
