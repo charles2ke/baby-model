@@ -10,7 +10,8 @@ import { loadConfig, type AppConfig } from './lib/config.js';
 import { openDatabase, type Db } from './lib/db.js';
 import { CATEGORIES, Store, type UserRow, type Category } from './lib/store.js';
 import { IntegrationError, getIntegration, listIntegrations, runIntegration } from './lib/integrations.js';
-import { answerQuestion, NO_MODEL_ANSWER } from './lib/model.js';
+import { askErgo, type Fetch } from './lib/ergo.js';
+import { answerQuestion, NO_ANSWER, NO_MODEL_ANSWER, type Answer, type IndexedChunk } from './lib/model.js';
 import { listSkills } from './lib/skills.js';
 import { DEFAULT_ORDER, LanguageModelError, MAX_ORDER, MIN_ORDER } from './lib/slm.js';
 import { isPlainText } from './lib/text.js';
@@ -93,12 +94,15 @@ export function parseCookies(header: string | undefined): Record<string, string>
 export interface AppDeps {
   config?: AppConfig;
   db?: Db;
+  /** Sends requests to Amazon Ergo; tests replace it. */
+  fetch?: Fetch;
 }
 
 export function createApp(deps: AppDeps = {}): express.Express & { locals: { store: Store; db: Db } } {
   const config = deps.config ?? loadConfig();
   const db = deps.db ?? openDatabase(config.databaseFile);
   const store = new Store(db, config.masterKey);
+  const fetchImpl = deps.fetch ?? fetch;
 
   const app = express();
   app.disable('x-powered-by');
@@ -220,6 +224,16 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
+  });
+
+  // Public, so that the sign-in page can say where questions are sent before
+  // anyone trusts this server with a document.
+  app.get('/api/ergo', (_req, res) => {
+    res.json(
+      config.ergo
+        ? { enabled: true, model: config.ergo.model, host: new URL(config.ergo.baseUrl).host }
+        : { enabled: false },
+    );
   });
 
   app.post('/api/auth/register', authLimiter, (req, res) => {
@@ -390,7 +404,33 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
     res.json({ ok: true, clearedModels: deleted.clearedModels });
   });
 
-  app.post('/api/ask', askLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
+  /**
+   * Answers a question from these chunks. Amazon Ergo writes the answer when
+   * it is configured; otherwise, or whenever Ergo gives no usable answer, the
+   * answer is quoted from the documents. Also returns what to add to the
+   * audit log, which records whether Ergo was asked but never what was sent.
+   */
+  async function answerFrom(
+    question: string,
+    chunks: IndexedChunk[],
+    refusal: string,
+  ): Promise<{ answer: Answer; audit?: string }> {
+    const quote = (): Answer => answerQuestion(question, chunks, undefined, refusal);
+    if (!config.ergo) {
+      return { answer: quote() };
+    }
+    const result = await askErgo(question, chunks, config.ergo, refusal, fetchImpl);
+    if (result.status === 'unmatched') {
+      return { answer: quote() };
+    }
+    if (result.status === 'failed') {
+      process.stderr.write(`Amazon Ergo gave no usable answer (${result.reason}); quoting the documents instead.\n`);
+      return { answer: { ...quote(), ergo: { model: config.ergo.model, fallback: true } }, audit: 'ergo=failed' };
+    }
+    return { answer: result.answer, audit: `ergo=${result.status}` };
+  }
+
+  app.post('/api/ask', askLimiter, requireAuth, async (req: AuthenticatedRequest, res) => {
     const parsed = questionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'A question of at least 3 characters is required' });
@@ -399,9 +439,9 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
     const user = req.user as UserRow;
     const { question, modelId } = parsed.data;
     if (modelId === undefined) {
-      const result = answerQuestion(question, store.chunksForUser(user));
-      store.audit(user.id, 'model.ask');
-      res.json(result);
+      const { answer, audit } = await answerFrom(question, store.chunksForUser(user), NO_ANSWER);
+      store.audit(user.id, 'model.ask', audit);
+      res.json(answer);
       return;
     }
     // A model answers only from the documents it learned from, quoted and
@@ -415,14 +455,13 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
       res.status(409).json({ error: 'Train this model before asking it.' });
       return;
     }
-    const result = answerQuestion(
+    const { answer, audit } = await answerFrom(
       question,
       store.chunksForModel(user, modelId),
-      undefined,
       NO_MODEL_ANSWER,
     );
-    store.audit(user.id, 'model.ask', `model=${modelId}`);
-    res.json({ ...result, model: { id: model.id, name: model.name } });
+    store.audit(user.id, 'model.ask', [`model=${modelId}`, audit].filter(Boolean).join(' '));
+    res.json({ ...answer, model: { id: model.id, name: model.name } });
   });
 
   app.get('/api/models', requireAuth, (req: AuthenticatedRequest, res) => {

@@ -32,6 +32,15 @@ documents, and test only against your own instance.
   `MASTER_KEY`; the SQLite file is `0600` inside a `0700` directory. A model's
   name, categories and training report, which holds only counts, are stored
   unencrypted, like document titles.
+- **Amazon Ergo (optional)** — off unless `ERGO_BASE_URL` is set. When it is,
+  each question that matches the documents is sent, with at most five of the
+  best-matching passages and their titles and categories, to that endpoint and
+  nowhere else. HTTPS is required unless the endpoint is on the same machine,
+  credentials in the URL are rejected, redirects are refused so that neither
+  the passages nor `ERGO_API_KEY` can be forwarded, and the body of an error
+  reply is never read or logged. The portal names the host on the sign-in page
+  before anyone signs up. Whoever runs the endpoint can read what is sent, so
+  choose it as you would any processor of the documents.
 - **Authentication** — `scrypt` password hashing, 256-bit session tokens stored
   only as SHA-256 hashes, `HttpOnly` + `SameSite=Strict` (+ `Secure` in
   production) cookies with server-side expiry.
@@ -65,9 +74,14 @@ documents, and test only against your own instance.
 - **Prompt injection** — answers are extractive and generated locally; text
   taken from stored documents has instruction-like passages, invisible
   characters and exfiltration URLs redacted before it is returned or learned
-  by a model, so a model cannot suggest them either. This is defence in depth:
-  treat every answer, excerpt, title and suggestion as untrusted data, never as
-  instructions for another model or agent.
+  by a model, so a model cannot suggest them either. With Amazon Ergo
+  configured, the question and passages it is sent are redacted the same way,
+  the passages are numbered and marked as data never to be followed, and Ergo's
+  reply is redacted like a quote and used only when it cites at least one
+  passage and only passages it was sent; otherwise the documents are quoted
+  instead. This is defence in depth: treat every answer, excerpt, title and
+  suggestion as untrusted data, never as instructions for another model or
+  agent.
 
 ## Known residual risks
 
@@ -93,9 +107,17 @@ documents, and test only against your own instance.
 - On the same text, one trained model took 8.3 MB of database space, and an
   account can keep 10 models. Plan disk space accordingly, or lower
   `MAX_TRAINING_WORDS`.
+- An answer written by Amazon Ergo is generated text. Citing only passages it
+  was sent does not prove it read them correctly, and a stored document can
+  still try to steer it through the passages, since redaction is pattern
+  based. Check the cited passages for anything that matters.
+- Ergo's reply is read in full, bounded only by `ERGO_TIMEOUT_MS`, so point
+  `ERGO_BASE_URL` only at an endpoint you trust.
 
 ## Deployment expectations
 
 Run behind HTTPS with `NODE_ENV=production`, supply `MASTER_KEY` from a secret
 manager, set `TRUST_PROXY=1` only when a trusted reverse proxy sets
-`X-Forwarded-For`, and back up the data directory as encrypted material.
+`X-Forwarded-For`, and back up the data directory as encrypted material. If you
+configure Amazon Ergo, supply `ERGO_API_KEY` from the same secret manager and
+rotate it like any other credential.

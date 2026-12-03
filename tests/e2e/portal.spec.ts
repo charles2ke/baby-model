@@ -67,6 +67,11 @@ test('a user signs up, stores documents and gets grounded answers', async ({ pag
   await page.goto('/');
   // Signed-out visitors only ever get the sign-in page, without the tab bar.
   await expect(page.locator('#tabbar')).toBeHidden();
+  // Without Amazon Ergo configured, nothing leaves the server.
+  await expect(page.locator('#privacy-note')).toContainText(
+    'never shared with any third party or external model provider',
+  );
+  await expect(page.locator('#footer-note')).toContainText('no analytics, no third-party requests, encrypted storage');
   await page.screenshot({ path: `${SHOTS}/01-sign-in.png`, fullPage: true });
 
   const email = uniqueEmail('portal');
@@ -74,6 +79,7 @@ test('a user signs up, stores documents and gets grounded answers', async ({ pag
 
   // A brand new vault says so on the Ask page instead of answering nothing.
   await expect(page.locator('#ask-empty')).toBeVisible();
+  await expect(page.locator('#ask-ergo')).toBeHidden();
 
   await addDocument(
     page,
@@ -824,4 +830,84 @@ test('obsolete predictions and errors do not affect the current input or model',
   await tryIt.fill('current error');
   await page.clock.fastForward(250);
   await expect(page.locator('#status')).toHaveText('Current prediction failed');
+});
+
+/** A second portal, configured to ask a local stand-in for Amazon Ergo (tests/e2e/fake-ergo.ts). */
+const E2E_PORT = Number(process.env.E2E_PORT ?? 4173);
+const FAKE_ERGO = `http://127.0.0.1:${E2E_PORT + 1}`;
+
+test.describe('with Amazon Ergo configured', () => {
+  test.use({ baseURL: `http://127.0.0.1:${E2E_PORT + 2}` });
+
+  test('Ergo writes cited answers from the best passages, and the documents are quoted when it cannot', async ({
+    page,
+    request,
+  }) => {
+    const host = new URL(FAKE_ERGO).host;
+    await page.goto('/');
+    // The sign-in page says where questions go before anyone stores a document.
+    await expect(page.locator('#privacy-note')).toContainText(
+      `with their titles and categories, to Amazon Ergo at ${host}. Nothing else from your vault leaves this server.`,
+    );
+    await expect(page.locator('#footer-note')).toContainText('no third-party requests other than to Amazon Ergo');
+    await signUp(page, uniqueEmail('ergo'));
+    await expect(page.locator('#ask-ergo')).toHaveText(
+      `Answers are written by Amazon Ergo (global.amazon.ergo-1.0) at ${host} from the passages ` +
+        'that best match your question, which are sent there with it.',
+    );
+    await addDocument(
+      page,
+      'Annual blood panel 2024',
+      'health',
+      'Annual blood panel taken on 12 March 2024. HDL cholesterol was 62 mg/dL and LDL cholesterol was 98 mg/dL. Blood pressure measured 118 over 76.',
+    );
+    await addDocument(
+      page,
+      'Mortgage summary',
+      'finance',
+      'The mortgage on the apartment is fixed at 3.4 percent until 2031. The monthly repayment is 1450 EUR.',
+    );
+
+    await openTab(page, 'Ask');
+    await page.getByLabel('Question').fill('What was my HDL cholesterol?');
+    await page.getByRole('button', { name: 'Ask' }).click();
+    const answer = page.locator('#answer');
+    await expect(answer.locator('p').first()).toHaveText(
+      'Annual blood panel 2024 says that HDL cholesterol was 62 mg/dL and LDL cholesterol was 98 mg/dL [1].',
+    );
+    await expect(answer.locator('p.ergo')).toHaveText('Written by Amazon Ergo from the passages cited below.');
+    await expect(answer.locator('.citations li')).toHaveCount(1);
+    await expect(answer.locator('.citations li')).toContainText('[1] Annual blood panel 2024 (health, section 1)');
+    await page.screenshot({ path: `${SHOTS}/20-ergo-answer.png`, fullPage: true, animations: 'disabled' });
+
+    // Only the passage that matched the question was sent.
+    const { prompts } = await (await request.get(`${FAKE_ERGO}/__prompts`)).json();
+    expect(prompts.at(-1)).toContain('[1] Annual blood panel 2024 (health)');
+    expect(prompts.at(-1)).not.toContain('mortgage');
+
+    // The citation opens the passage Ergo read, highlighted.
+    await answer.getByRole('link', { name: 'Annual blood panel 2024' }).click();
+    await expect(page.locator('#reader-content mark')).toHaveCount(3);
+
+    try {
+      await request.post(`${FAKE_ERGO}/__mode`, { data: { mode: 'refuse' } });
+      await openTab(page, 'Ask');
+      await page.getByLabel('Question').fill('What was my HDL cholesterol?');
+      await page.getByRole('button', { name: 'Ask' }).click();
+      await expect(answer.locator('h2')).toHaveText('No grounded answer');
+      await expect(answer.locator('p.ergo')).toHaveText(
+        'Amazon Ergo read the passages that best match your question and found no answer in them.',
+      );
+
+      await request.post(`${FAKE_ERGO}/__mode`, { data: { mode: 'fail' } });
+      await page.getByRole('button', { name: 'Ask' }).click();
+      await expect(answer.locator('p.ergo')).toHaveText(
+        'Amazon Ergo gave no usable answer, so this one is quoted from your documents directly.',
+      );
+      await expect(answer.locator('h2')).toHaveText('Answer from your documents');
+      await expect(answer.locator('p').first()).toContainText('HDL cholesterol was 62 mg/dL');
+    } finally {
+      await request.post(`${FAKE_ERGO}/__mode`, { data: { mode: 'answer' } });
+    }
+  });
 });

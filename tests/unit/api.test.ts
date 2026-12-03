@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Express } from 'express';
 import { createApp, ROBOTS_TAG, SESSION_COOKIE, parseCookies } from '../../server/src/app.js';
 import { openDatabase } from '../../server/src/lib/db.js';
@@ -776,6 +776,144 @@ describe('api', () => {
       const session = await register(limitedApp, 'user@example.com');
       await authed(limitedApp, 'post', '/api/models/1/train', session).expect(404);
       await authed(limitedApp, 'post', '/api/models/1/train', session).expect(429);
+    });
+  });
+
+  describe('Amazon Ergo', () => {
+    const ERGO = {
+      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+      apiKey: 'bedrock-api-key',
+      model: 'global.amazon.ergo-1.0',
+      reasoningEffort: 'low' as const,
+      timeoutMs: 5_000,
+    };
+
+    /** An app that asks a stand-in for Ergo, which replies to each prompt in turn. */
+    function withErgo(...replies: Array<() => Response>) {
+      const prompts: string[] = [];
+      const fetchImpl = (async (_url: URL, init: RequestInit) => {
+        prompts.push(JSON.parse(init.body as string).messages[1].content);
+        return (replies.shift() as () => Response)();
+      }) as unknown as typeof fetch;
+      const ergoApp = createApp({ config: testConfig({ ergo: ERGO }), db: openDatabase(':memory:'), fetch: fetchImpl });
+      return { ergoApp, prompts };
+    }
+
+    const completion = (content: string) => () =>
+      Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] });
+
+    async function withDocuments(target: Express): Promise<Session> {
+      const session = await register(target, 'user@example.com');
+      await authed(target, 'post', '/api/documents', session)
+        .send({ title: 'Payslip', category: 'finance', content: 'Net pay was 4200 EUR in May.' })
+        .expect(201);
+      await authed(target, 'post', '/api/documents', session)
+        .send({ title: 'Blood panel', category: 'health', content: 'My HDL cholesterol was 62 mg/dL in March 2024.' })
+        .expect(201);
+      return session;
+    }
+
+    function askAudits(target: Express): string[] {
+      return (target as ReturnType<typeof createApp>).locals.db
+        .prepare("SELECT detail FROM audit_log WHERE action = 'model.ask' ORDER BY id")
+        .all()
+        .map((row) => (row as { detail: string }).detail);
+    }
+
+    it('says whether and where questions are sent, before anyone signs in', async () => {
+      await request(app).get('/api/ergo').expect(200, { enabled: false });
+      const { ergoApp } = withErgo();
+      await request(ergoApp)
+        .get('/api/ergo')
+        .expect(200, {
+          enabled: true,
+          model: 'global.amazon.ergo-1.0',
+          host: 'bedrock-runtime.us-east-1.amazonaws.com',
+        });
+    });
+
+    it('writes answers from the passages that match the question only', async () => {
+      const { ergoApp, prompts } = withErgo(completion('Your HDL cholesterol was 62 mg/dL [1].'));
+      const session = await withDocuments(ergoApp);
+
+      const answer = await authed(ergoApp, 'post', '/api/ask', session)
+        .send({ question: 'what was my cholesterol' })
+        .expect(200);
+      expect(answer.body).toEqual({
+        answer: 'Your HDL cholesterol was 62 mg/dL [1].',
+        grounded: true,
+        ergo: { model: 'global.amazon.ergo-1.0' },
+        citations: [expect.objectContaining({ documentTitle: 'Blood panel', number: 1 })],
+      });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain('My HDL cholesterol was 62 mg/dL in March 2024.');
+      expect(prompts[0]).not.toContain('Net pay');
+
+      // A question no document matches is refused without asking Ergo.
+      const unmatched = await authed(ergoApp, 'post', '/api/ask', session)
+        .send({ question: 'who won the 1998 world cup' })
+        .expect(200);
+      expect(unmatched.body).toEqual({ answer: NO_ANSWER, grounded: false, citations: [] });
+      expect(prompts).toHaveLength(1);
+      expect(askAudits(ergoApp)).toEqual(['ergo=answered', '']);
+    });
+
+    it('quotes the documents instead when Ergo gives no usable answer', async () => {
+      const { ergoApp } = withErgo(
+        completion('NOT_IN_DOCUMENTS'),
+        () => new Response('Service unavailable', { status: 503 }),
+      );
+      const session = await withDocuments(ergoApp);
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        const refused = await authed(ergoApp, 'post', '/api/ask', session)
+          .send({ question: 'what was my cholesterol' })
+          .expect(200);
+        expect(refused.body).toEqual({
+          answer: NO_ANSWER,
+          grounded: false,
+          citations: [],
+          ergo: { model: 'global.amazon.ergo-1.0' },
+        });
+        expect(stderr).not.toHaveBeenCalled();
+
+        const quoted = await authed(ergoApp, 'post', '/api/ask', session)
+          .send({ question: 'what was my cholesterol' })
+          .expect(200);
+        expect(quoted.body).toMatchObject({
+          answer: 'My HDL cholesterol was 62 mg/dL in March 2024.',
+          grounded: true,
+          ergo: { model: 'global.amazon.ergo-1.0', fallback: true },
+        });
+        expect(quoted.body.citations[0].number).toBeUndefined();
+        expect(stderr).toHaveBeenCalledWith(
+          'Amazon Ergo gave no usable answer (HTTP 503); quoting the documents instead.\n',
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+      expect(askAudits(ergoApp)).toEqual(['ergo=refused', 'ergo=failed']);
+    });
+
+    it('asks Ergo about the documents a model learned from only', async () => {
+      const { ergoApp, prompts } = withErgo(completion('It was 62 mg/dL [1].'));
+      const session = await withDocuments(ergoApp);
+      const { body } = await authed(ergoApp, 'post', '/api/models', session)
+        .send({ name: 'Health', categories: ['health'] })
+        .expect(201);
+      const id = body.model.id;
+      await authed(ergoApp, 'post', `/api/models/${id}/train`, session).expect(200);
+
+      const answer = await authed(ergoApp, 'post', '/api/ask', session)
+        .send({ question: 'what was my net pay or cholesterol', modelId: id })
+        .expect(200);
+      expect(answer.body).toMatchObject({
+        answer: 'It was 62 mg/dL [1].',
+        model: { id, name: 'Health' },
+        ergo: { model: 'global.amazon.ergo-1.0' },
+      });
+      expect(prompts[0]).not.toContain('Net pay');
+      expect(askAudits(ergoApp)).toEqual([`model=${id} ergo=answered`]);
     });
   });
 });

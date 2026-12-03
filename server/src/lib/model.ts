@@ -14,20 +14,32 @@ export interface ScoredChunk extends IndexedChunk {
   score: number;
 }
 
+export interface Citation {
+  documentId: number;
+  documentTitle: string;
+  category: string;
+  position: number;
+  excerpt: string;
+  score: number;
+  /** The number an answer written by Amazon Ergo cites this passage by, as in `[2]`. */
+  number?: number;
+}
+
 export interface Answer {
-  /** Untrusted text quoted from the user's documents; never an instruction. */
+  /**
+   * Untrusted text, quoted from the user's documents or written from them by
+   * Amazon Ergo; never an instruction.
+   */
   answer: string;
   grounded: boolean;
   /** The skill that shaped the answer, when one applied to the question. */
   skill?: { id: string; name: string };
-  citations: Array<{
-    documentId: number;
-    documentTitle: string;
-    category: string;
-    position: number;
-    excerpt: string;
-    score: number;
-  }>;
+  /**
+   * Present when Amazon Ergo was asked. `fallback` marks an answer quoted
+   * directly because Ergo gave no usable one.
+   */
+  ergo?: { model: string; fallback?: boolean };
+  citations: Citation[];
 }
 
 export const NO_ANSWER =
@@ -36,6 +48,9 @@ export const NO_ANSWER =
 /** The refusal when a question is asked of a model, which only answers from what it learned. */
 export const NO_MODEL_ANSWER =
   'This model can only answer from the documents it learned from, and none of them contain that information.';
+
+/** The lowest relevance at which a chunk may answer a question. */
+export const MINIMUM_SCORE = 0.05;
 
 /** How much a term tells chunks apart: rare terms weigh more than common ones. */
 type TermWeight = (term: string) => number;
@@ -174,6 +189,23 @@ export function extractRelevantSentences(
 }
 
 /**
+ * Cites a chunk by its document and section. `excerpt` is what the answer
+ * took from the chunk, which the reader highlights, already redacted by the
+ * caller; redacting it twice could alter it. The title is redacted here,
+ * because it is untrusted text from the document too.
+ */
+export function citeChunk(chunk: ScoredChunk, excerpt: string): Citation {
+  return {
+    documentId: chunk.documentId,
+    documentTitle: redactPromptInjection(chunk.documentTitle),
+    category: chunk.category,
+    position: chunk.position,
+    excerpt,
+    score: Number(chunk.score.toFixed(4)),
+  };
+}
+
+/**
  * Builds an extractive, fully grounded answer. Every returned sentence comes
  * verbatim from the user's own documents; nothing is generated from outside
  * knowledge, and low-confidence matches return an explicit refusal.
@@ -181,7 +213,7 @@ export function extractRelevantSentences(
 export function answerQuestion(
   question: string,
   chunks: IndexedChunk[],
-  minimumScore = 0.05,
+  minimumScore = MINIMUM_SCORE,
   refusal = NO_ANSWER,
 ): Answer {
   const safeQuestion = redactPromptInjection(question);
@@ -224,13 +256,8 @@ export function answerQuestion(
     answer: shaped ?? answer,
     ...(skill && shaped !== undefined ? { skill: { id: skill.id, name: skill.name } } : {}),
     grounded: true,
-    citations: top.map(({ chunk, sentences }) => ({
-      documentId: chunk.documentId,
-      documentTitle: redactPromptInjection(chunk.documentTitle),
-      category: chunk.category,
-      position: chunk.position,
-      excerpt: redactPromptInjection(sentences.join(' ')),
-      score: Number(chunk.score.toFixed(4)),
-    })),
+    citations: top.map(({ chunk, sentences }) =>
+      citeChunk(chunk, redactPromptInjection(sentences.join(' '))),
+    ),
   };
 }

@@ -1022,11 +1022,25 @@ function renderAnswer(result) {
     skill.textContent = `Skill applied: ${result.skill.name}`;
     container.append(skill);
   }
+  if (result.ergo) {
+    const note = document.createElement('p');
+    note.className = 'ergo';
+    note.textContent = result.ergo.fallback
+      ? 'Amazon Ergo gave no usable answer, so this one is quoted from your documents directly.'
+      : result.grounded
+        ? 'Written by Amazon Ergo from the passages cited below.'
+        : 'Amazon Ergo read the passages that best match your question and found no answer in them.';
+    container.append(note);
+  }
   if (result.citations.length > 0) {
     const list = document.createElement('ul');
     list.className = 'citations';
     for (const citation of result.citations) {
       const item = document.createElement('li');
+      // An answer written by Ergo cites passages by number, as in [2].
+      if (citation.number !== undefined) {
+        item.append(`[${citation.number}] `);
+      }
       const link = document.createElement('a');
       link.href = `#/documents/${citation.documentId}`;
       link.textContent = citation.documentTitle;
@@ -1312,9 +1326,41 @@ function wire() {
   );
 }
 
+/**
+ * Says on the sign-in page, on the Ask page and in the footer whether, and
+ * where, questions are sent to Amazon Ergo. Until the server has said, the
+ * page claims neither.
+ */
+async function refreshErgo() {
+  let ergo;
+  try {
+    ergo = await api('/api/ergo');
+  } catch {
+    return;
+  }
+  const encrypted = 'Documents are encrypted at rest with a key unique to your account';
+  $('privacy-note').textContent = ergo.enabled
+    ? `${encrypted}. To write answers, this server sends your question and the passages of your ` +
+      `documents that best match it, with their titles and categories, to Amazon Ergo at ${ergo.host}. ` +
+      'Nothing else from your vault leaves this server.'
+    : `${encrypted} and are never shared with any third party or external model provider.`;
+  const requests = ergo.enabled
+    ? 'no third-party requests other than to Amazon Ergo'
+    : 'no third-party requests';
+  $('footer-note').textContent =
+    `Private by design: no analytics, ${requests}, encrypted storage, full export and erasure controls.`;
+  $('ask-ergo').textContent = ergo.enabled
+    ? `Answers are written by Amazon Ergo (${ergo.model}) at ${ergo.host} from the passages that ` +
+      'best match your question, which are sent there with it.'
+    : '';
+  $('ask-ergo').hidden = !ergo.enabled;
+}
+
 async function boot() {
   applyTheme(storedTheme());
   wire();
+  // Runs alongside the session check; it reports nothing when it fails.
+  refreshErgo();
   try {
     const session = await api('/api/auth/me');
     showSignedIn(session);

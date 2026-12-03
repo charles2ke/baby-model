@@ -47,6 +47,8 @@ const CAPTIONS = {
     'Train it on the server, read its held-out perplexity and try its next-word suggestions',
   '19-ask-a-model.png':
     'A model answers only from the documents it learned from, quoted and cited',
+  '20-ergo-answer.png':
+    'With Amazon Ergo configured, answers are written from the best-matching passages and cited by number (shown with a local stand-in for Ergo)',
 };
 
 function replaceSection(markdown, name, body) {
