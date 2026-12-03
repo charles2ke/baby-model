@@ -412,7 +412,8 @@ footer p {
   white-space: pre-line;
 }
 
-.answer p.skill {
+.answer p.skill,
+.answer p.ergo {
   margin-top: 0.6rem;
   color: var(--muted);
   font-size: 0.88rem;

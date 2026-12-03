@@ -15,8 +15,11 @@ do not contain the answer, the model says so instead of guessing. You can also
 create and train your own [small language models](#small-language-models), each
 learning only from the documents you choose.
 
-Nothing is sent to any third-party model provider: retrieval, ranking, answer
-extraction and training all run locally inside the application process.
+Out of the box nothing is sent to any third-party model provider: retrieval,
+ranking, answer extraction and training all run locally inside the application
+process. If you choose to, [Amazon Ergo](#amazon-ergo-optional) can write the
+answers instead; it is then sent each question with the few passages of your
+documents that best match it, and must cite them.
 
 ## Contents
 
@@ -29,6 +32,7 @@ extraction and training all run locally inside the application process.
 - [Architecture](#architecture)
 - [Skills](#skills)
 - [Small language models](#small-language-models)
+- [Amazon Ergo (optional)](#amazon-ergo-optional)
 - [Real-world integrations](#real-world-integrations)
 - [Configuration](#configuration)
 - [Testing](#testing)
@@ -102,15 +106,18 @@ Everything is stored on the machine you run it on: a single SQLite file in
    with citations back to the document and section. A citation opens the
    document with the quoted passage highlighted. A [skill](#skills) may reshape
    the quotes into a summary, timeline or list of figures. If nothing relevant
-   is found, the model refuses instead of guessing.
+   is found, the model refuses instead of guessing. With
+   [Amazon Ergo](#amazon-ergo-optional) configured, Ergo writes the answer from
+   the best chunks instead, citing them by number, and the quotes are the
+   fallback.
 5. **Train** (optional) — a [small language model](#small-language-models) you
    create counts which words follow which in the documents of the categories
    you chose, and stores those counts encrypted like the documents. It suggests
    the next word as you type, and a question asked of it is answered as above
    from only the documents it learned from.
 
-No step calls an external service, and no step can read a chunk that belongs to
-another account.
+No step calls an external service unless you configure Amazon Ergo, and no step
+can read a chunk that belongs to another account.
 
 ## Features
 
@@ -128,6 +135,12 @@ another account.
 - **Citations you can check** — a citation opens its document in a reader with
   the quoted passage highlighted and scrolled into view, so an answer can be
   checked against its source in one click.
+- **Amazon Ergo, if you want it** — set `ERGO_BASE_URL` and
+  [Amazon Ergo](#amazon-ergo-optional), on Amazon Bedrock or your own server,
+  writes answers in its own words from the passages that best match the
+  question, citing each one. A reply that cites no passage, or one it was not
+  sent, is not used, and whenever Ergo gives no usable answer the documents
+  are quoted as usual.
 - **Skills** — reusable, Claude-style skills (a name, a description of when to
   use it and a deterministic procedure) reshape a grounded answer into a
   summary, a timeline or a list of figures when the question calls for it,
@@ -247,6 +260,10 @@ another account.
 ### A model answers only from the documents it learned from, quoted and cited
 
 ![A model answers only from the documents it learned from, quoted and cited](docs/screenshots/19-ask-a-model.png)
+
+### With Amazon Ergo configured, answers are written from the best-matching passages and cited by number (shown with a local stand-in for Ergo)
+
+![With Amazon Ergo configured, answers are written from the best-matching passages and cited by number (shown with a local stand-in for Ergo)](docs/screenshots/20-ergo-answer.png)
 <!-- screenshots:end -->
 
 ## Security and privacy design
@@ -263,10 +280,10 @@ another account.
 | Transport & headers | `helmet` with a strict CSP (`default-src 'self'`, no framing, no object sources), `Referrer-Policy: no-referrer`, `Cache-Control: no-store` |
 | Abuse protection | Global, per-question, per-training and per-authentication rate limits, upload size limits, UTF-8 text-only uploads, at most 10 models per account and at most `MAX_TRAINING_WORDS` words per model |
 | Crawlers & AI scrapers | `robots.txt` disallows every user agent (including `GPTBot`, `Google-Extended`, `ClaudeBot`, `CCBot`, `PerplexityBot` and friends) and every response carries `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex, notranslate, noai, noimageai`. Nothing beyond the sign-in page is reachable without a session anyway |
-| Prompt injection | Instruction-like passages, hidden control characters and exfiltration URLs found in stored documents are redacted from answers, excerpts and titles, and from the text a model learns from, so a model can never suggest them; answers stay extractive and never leave the server |
+| Prompt injection | Instruction-like passages, hidden control characters and exfiltration URLs found in stored documents are redacted from answers, excerpts and titles, and from the text a model learns from, so a model can never suggest them; answers stay extractive and never leave the server. With Amazon Ergo configured, the passages it is sent are redacted the same way and marked as data it must not follow, and its reply is redacted too and used only when it cites passages it was sent |
 | Untrusted text in the page | Document text, titles, excerpts, model names and suggestions are inserted as text nodes and never parsed as HTML; the passage a citation highlights is kept in memory, never in the URL or browser storage |
-| Auditability | Append-only `audit_log` of registrations, logins, password changes, session sign-outs, document changes, models being created, trained, cleared and deleted, questions and the model asked, exports and erasures (no document content is logged, and next-word suggestions are not logged) |
-| No third parties | No analytics, no external fonts or CDNs, no outbound model API calls |
+| Auditability | Append-only `audit_log` of registrations, logins, password changes, session sign-outs, document changes, models being created, trained, cleared and deleted, questions, the model asked and whether Amazon Ergo answered, refused or failed, exports and erasures (no document content is logged, and next-word suggestions are not logged) |
+| No third parties | No analytics, no external fonts or CDNs, and no outbound model API calls unless you configure [Amazon Ergo](#amazon-ergo-optional). Then each question and its best-matching passages go to that one endpoint, over HTTPS unless it runs on the same machine, and the sign-in page, the Ask page and the footer say so |
 
 ### Data-protection compliance notes
 
@@ -274,6 +291,11 @@ another account.
   used to sign in; documents and trained models are opaque ciphertext at rest.
 - **Purpose limitation** — stored content is used solely to answer that user's own
   questions and to train the models that user creates.
+- **Processors** — with Amazon Ergo configured, whoever runs the Ergo endpoint
+  (AWS, on Amazon Bedrock) processes each question and the passages sent with
+  it. Check their data-handling terms, and your obligations for health and
+  other special-category data, before turning it on. With Ergo off, no
+  document text leaves the server.
 - **Right of access & portability** — `GET /api/account/export` returns the full
   account content as JSON, including each model's settings, training report and
   the documents it learned from. A model's word counts are derived from those
@@ -309,6 +331,8 @@ server/src/lib/
   integrations.ts    Real-world connectors: FHIR, bank CSV, email, iCalendar
   skills.ts          Claude-style skills that reshape grounded answers
   model.ts           TF-IDF retrieval and extractive, cited answering
+  ergo.ts            Optional Amazon Ergo client: sends the best passages and
+                     keeps only answers that cite them
   slm.ts             Small n-gram language models with Kneser–Ney smoothing:
                      training, evaluation and next-word suggestions
 tests/unit/          Vitest unit and API tests (100% coverage enforced)
@@ -330,6 +354,7 @@ tests/e2e/           Playwright end-to-end tests that also produce the screensho
 | `GET` | `/api/integrations` | List the real-world import connectors |
 | `POST` | `/api/integrations/:id/import` | Import a provider export as a document |
 | `GET` | `/api/skills` | List the skills the model can apply |
+| `GET` | `/api/ergo` | Whether [Amazon Ergo](#amazon-ergo-optional) writes answers and, if so, its model and host. Public, so the sign-in page can say where questions go |
 | `POST` | `/api/ask` | Ask a question answered only from your documents, or with `modelId` only from the documents that model learned from |
 | `GET` | `/api/models` | List your models |
 | `POST` | `/api/models` | Create a model from a `name`, the `categories` it learns from and an n-gram `order` of 2 to 5 |
@@ -362,7 +387,9 @@ The model picks at most one skill per question, by matching the words of the
 question against the skill triggers, and falls back to the plain extractive
 answer when no skill applies or the chosen skill has nothing to contribute. The
 answer payload names the skill that shaped it, and the portal shows it under the
-answer. Citations, refusals and owner scoping are unchanged.
+answer. Citations, refusals and owner scoping are unchanged. Skills shape quoted
+answers only: an answer written by [Amazon Ergo](#amazon-ergo-optional) is shown
+as Ergo wrote it.
 
 ## Small language models
 
@@ -395,12 +422,96 @@ the words of the documents it learned from.
   their probabilities. Choose a suggestion to add it to the text.
 - **Ask this model** opens the Ask page with the model selected. The answer is
   extracted, quoted and cited like any other, but only from the documents the
-  model learned from, and anything they do not say is refused.
+  model learned from, and anything they do not say is refused. With
+  [Amazon Ergo](#amazon-ergo-optional) configured, Ergo writes the answer and
+  is sent passages of those documents alone.
 - **Out of date** — documents added to a model's categories after it was
   trained are not part of it until it is trained again; until then it keeps
   working on what it learned. Deleting a document **clears** every model that
   learned from it, so nothing derived from the document is kept, and those
   models need training again.
+
+## Amazon Ergo (optional)
+
+By default every answer is quoted from your documents by the code in this
+repository. Set `ERGO_BASE_URL` and Amazon Ergo writes the answers instead, in
+its own words, from the passages that best match the question. Ergo is reached
+through the OpenAI-compatible Chat Completions API, on Amazon Bedrock or on a
+server of your own; the variables are listed under
+[Configuration](#configuration).
+
+On **Amazon Bedrock**:
+
+```bash
+export ERGO_BASE_URL=https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1
+export ERGO_API_KEY=...   # an Amazon Bedrock API key, from your secret manager
+```
+
+`ERGO_MODEL` defaults to `global.amazon.ergo-1.0`, the global cross-Region
+inference profile; set it if your account uses another model ID.
+
+On **your own server**, such as vLLM or SGLang:
+
+```bash
+export ERGO_BASE_URL=http://localhost:8000/v1
+export ERGO_MODEL=...     # the name the server serves Ergo under
+export ERGO_API_KEY=...   # only if the server requires one
+```
+
+Start that server with its reasoning parser enabled, so that Ergo's reasoning
+comes back apart from its answer rather than inside it.
+
+**What leaves the server.** For each question, only:
+
+- the question, with instruction-like text redacted as in answers;
+- up to five passages: the sections of your documents that rank best for the
+  question, by the same retrieval that quoted answers use. Each is redacted
+  like a quote, capped at 2,000 characters and sent with its document's title
+  and category. Asking one of your models considers only the documents that
+  model learned from.
+
+A question that matches nothing in your documents is not sent at all, and is
+refused as before. Other documents, your email address and your models are
+never sent. The sign-in page, the Ask page and the footer say that questions
+go to Ergo, and to which host, before anyone signs up. Each question that is
+sent costs one request, and `ASK_RATE_LIMIT` (30 a minute from each client
+address by default) bounds how often that can happen.
+
+**What comes back.** Ergo is told to answer only from the numbered passages,
+to treat them as data rather than instructions, to cite every passage it relies
+on, such as `[1]` or `[2]`, and to reply `NOT_IN_DOCUMENTS` when they do not
+answer the question. Its reasoning and its answer share a budget of 8,192
+tokens, and `ERGO_REASONING_EFFORT` sets how hard it reasons.
+
+- A reply is used only if it cites at least one passage and every passage it
+  cites was sent. The cited passages become the answer's citations, numbered as
+  in the answer, and open in the reader with their text highlighted.
+- `NOT_IN_DOCUMENTS` becomes the usual refusal.
+- The reply is redacted like a quote and shown as plain text. Skills are not
+  applied to it.
+- If Ergo cannot be reached, answers too slowly, returns an error status or an
+  unreadable reply, runs out of tokens, cites nothing or cites a passage it was
+  not sent, the answer is quoted from the documents instead and the page says
+  so. The server writes the reason, never any content, to its standard error;
+  an error reply's body is not even read.
+- The audit log records `ergo=answered`, `ergo=refused` or `ergo=failed` for
+  each question Ergo was asked, never what was sent or received.
+
+`POST /api/ask` then returns `ergo: { model }` with the answer, plus
+`fallback: true` when the documents were quoted instead, and each citation
+carries the `number` Ergo cited it by.
+
+**Safeguards.** `ERGO_BASE_URL` must use HTTPS unless it points at this machine
+(`localhost`, `127.0.0.1` or `[::1]`), must not hold credentials, and is the
+only host contacted: redirects are refused, so neither the passages nor the API
+key can be forwarded elsewhere. An invalid `ERGO_*` setting stops the server at
+start-up with an explanation. Ergo's answer is generated text and can still
+misread a passage it cites, so check the cited passages for anything that
+matters.
+
+The tests and the screenshot of an Ergo answer use a local stand-in for Ergo
+(`tests/e2e/fake-ergo.ts`) that speaks the same API; no test calls Amazon
+Bedrock or a real Ergo model.
 
 ## Real-world integrations
 
@@ -435,6 +546,11 @@ imported text is chunked, encrypted and cited exactly like a pasted document.
 | `AUTH_RATE_LIMIT` | `20` | Authentication attempts per 15 minutes |
 | `TRAIN_RATE_LIMIT` | `10` | Model training runs per minute |
 | `MAX_TRAINING_WORDS` | `100000` | Most words one model may learn from. Training blocks the server process while it runs; at this limit it took under a second on a 2-core machine |
+| `ERGO_BASE_URL` | unset | Turns on [Amazon Ergo](#amazon-ergo-optional): the root of an OpenAI-compatible API serving it, such as `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`. HTTPS is required unless it is on this machine |
+| `ERGO_API_KEY` | unset | Bearer token for that API: an Amazon Bedrock API key, or your own server's key |
+| `ERGO_MODEL` | `global.amazon.ergo-1.0` | Model or inference profile ID |
+| `ERGO_REASONING_EFFORT` | `low` | How hard Ergo reasons before answering: `low`, `medium`, `high`, `xhigh` or `max` |
+| `ERGO_TIMEOUT_MS` | `30000` | How long to wait for Ergo, at most `600000`, before quoting the documents instead. Keep it under any reverse proxy's read timeout |
 
 ## Testing
 
@@ -445,13 +561,16 @@ npm run test:e2e        # Playwright end-to-end tests and screenshots
 
 The end-to-end run also regenerates the screenshots in `docs/screenshots/`.
 Playwright needs its browser once: `npx playwright install --with-deps chromium`.
+It starts two portals, one of them configured for Amazon Ergo, and a local
+stand-in for Ergo on ports `E2E_PORT` (4173 by default) to `E2E_PORT + 2`; set
+`E2E_PORT` if those are taken.
 
 ### What the tests cover
 
 | Suite | What it proves |
 | --- | --- |
-| `tests/unit` | Crypto, storage, stemming, retrieval, skills, integrations, language models and every API route, at 100% coverage |
-| `tests/e2e` | Sign-up, adding and importing documents, grounded answers and refusals, searching, filtering and reading documents, highlighted citations, creating, training, trying and asking a model, a slow training or deletion staying with its own model, account isolation, password changes and session sign-outs, deletion and erasure, mobile layout, themes and the interaction details above |
+| `tests/unit` | Crypto, storage, stemming, retrieval, skills, integrations, language models, the Amazon Ergo client and settings against stubbed replies, and every API route, at 100% coverage |
+| `tests/e2e` | Sign-up, adding and importing documents, grounded answers and refusals, searching, filtering and reading documents, highlighted citations, creating, training, trying and asking a model, a slow training or deletion staying with its own model, account isolation, password changes and session sign-outs, deletion and erasure, mobile layout, themes, answers written by a stand-in for Amazon Ergo with its refusals and fallback, and the interaction details above |
 
 ### Coverage
 
@@ -481,6 +600,9 @@ Playwright needs its browser once: `npx playwright install --with-deps chromium`
 | A model is **Not trained** again after a document was deleted | Deleting a document clears every model that learned from it, so nothing derived from the document is kept. Train the model again |
 | `These documents hold more than 100,000 words…` when training | The model's categories hold more text than one model may learn from. Choose fewer categories, remove some documents, or raise `MAX_TRAINING_WORDS` if the server can spare the time |
 | The training report shows perplexity as **Not measured** | Perplexity is measured on every tenth sentence, held out of training, so it needs documents holding at least 10 sentences |
+| `ERGO_BASE_URL must use https unless it points at this machine…` on start | Plain HTTP would carry the passages and the API key unencrypted across the network. Serve Ergo over HTTPS, or reach it through a tunnel on this machine, e.g. `ssh -N -L 8000:localhost:8000 gpu-host` with `ERGO_BASE_URL=http://localhost:8000/v1` |
+| Answers say **Amazon Ergo gave no usable answer** | The server's standard error gives the reason. `HTTP 401` or `HTTP 403`: check `ERGO_API_KEY`, which may have expired. `HTTP 400` or `HTTP 404`: check that `ERGO_BASE_URL` ends at the API root, such as `/openai/v1` or `/v1`, and that `ERGO_MODEL` is right. `no reply in time`: raise `ERGO_TIMEOUT_MS` or lower `ERGO_REASONING_EFFORT`. `reply cut short`: the reasoning used up the token budget; lower `ERGO_REASONING_EFFORT`. `cited no passage`: the reply had no `[n]` citation, so it could not be checked |
+| An answer written by Ergo includes its reasoning | A self-hosted server returned the reasoning inside the answer. Start it with its reasoning parser enabled |
 | `npm run test:e2e` cannot start a browser | Run `npx playwright install --with-deps chromium` once |
 
 ## Documentation site

@@ -52,6 +52,10 @@
     </nav>
 
     <main id="main">
+      <div id="ergo-error" class="notice" role="alert" hidden>
+        <p>Unable to check where questions are sent. Asking is unavailable until this is checked.</p>
+        <button id="ergo-retry" type="button" class="secondary">Retry</button>
+      </div>
       <section id="signin-page" class="page card">
         <h1 tabindex="-1">Sign in or create your private vault</h1>
         <form id="auth-form">
@@ -76,15 +80,16 @@
             <button id="register-button" type="button" class="secondary">Create account</button>
           </div>
         </form>
-        <p class="hint">
-          Documents are encrypted at rest with a key unique to your account and are never shared
-          with any third party or external model provider.
+        <!-- Completed by app.js once the server says whether questions are sent to Amazon Ergo. -->
+        <p id="privacy-note" class="hint">
+          Documents are encrypted at rest with a key unique to your account.
         </p>
       </section>
 
       <section id="ask-page" class="page ask" hidden>
         <h1 tabindex="-1">Ask your documents</h1>
         <p class="page-intro">One question at a time, answered only from what you have stored.</p>
+        <p id="ask-ergo" class="hint" hidden></p>
         <p id="ask-empty" class="notice" hidden>
           Your vault is empty, so there is nothing to answer from yet.
           <a href="#/add">Add your first document</a>.
@@ -108,7 +113,7 @@
             </select>
           </div>
           <div class="actions">
-            <button id="ask-button" type="submit" class="primary-cta">Ask</button>
+            <button id="ask-button" type="submit" class="primary-cta" disabled>Ask</button>
           </div>
         </form>
         <div id="answer" class="answer" tabindex="-1" hidden></div>
@@ -325,9 +330,9 @@
     </main>
 
     <footer>
-      <p>
-        Private by design: no analytics, no third-party requests, encrypted storage, full export and
-        erasure controls.
+      <!-- Completed by app.js once the server says whether questions are sent to Amazon Ergo. -->
+      <p id="footer-note">
+        Private by design: no analytics, encrypted storage, full export and erasure controls.
       </p>
     </footer>
     <script src="/app.js" type="module"></script>

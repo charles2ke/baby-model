@@ -262,6 +262,30 @@ export function redactPromptInjection(text: string): string {
   );
 }
 
+/** End of a redacted prefix in the normalized source, for highlighting a capped passage. */
+export function redactedPrefixSourceEnd(text: string, length: number): number {
+  let redacted = text.normalize('NFKC').replace(INVISIBLE_CHARACTERS, '');
+  let ends = Array.from({ length: redacted.length }, (_, index) => index + 1);
+  for (const pattern of INJECTION_PATTERNS) {
+    let cursor = 0;
+    let next = '';
+    const nextEnds: number[] = [];
+    for (const match of redacted.matchAll(pattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      next += redacted.slice(cursor, start) + REDACTED;
+      for (let index = cursor; index < start; index += 1) nextEnds.push(ends[index] as number);
+      for (let index = 0; index < REDACTED.length; index += 1) nextEnds.push(ends[end - 1] as number);
+      cursor = end;
+    }
+    next += redacted.slice(cursor);
+    for (let index = cursor; index < ends.length; index += 1) nextEnds.push(ends[index] as number);
+    redacted = next;
+    ends = nextEnds;
+  }
+  return ends[length - 1] ?? 0;
+}
+
 /** Rejects binary uploads: only UTF-8 text documents are accepted. */
 export function isPlainText(buffer: Buffer): boolean {
   if (buffer.length === 0) {

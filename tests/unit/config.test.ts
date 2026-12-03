@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MASTER_KEY_BYTES, loadConfig } from '../../server/src/lib/config.js';
+import { DEFAULT_ERGO_MODEL, MASTER_KEY_BYTES, loadConfig } from '../../server/src/lib/config.js';
 
 const tempDirs: string[] = [];
 
@@ -86,5 +86,79 @@ describe('config', () => {
     expect(fs.statSync(keyFile).mode & 0o777).toBe(0o600);
     const second = loadConfig({ DATA_DIR: dir });
     expect(second.masterKey.equals(first.masterKey)).toBe(true);
+  });
+
+  describe('Amazon Ergo', () => {
+    const KEY = 'd'.repeat(MASTER_KEY_BYTES * 2);
+
+    it('stays off unless a base URL is set', () => {
+      const config = loadConfig({ DATA_DIR: tempDir(), MASTER_KEY: KEY, ERGO_BASE_URL: ' ', ERGO_API_KEY: 'key' });
+      expect(config.ergo).toBeUndefined();
+    });
+
+    it('defaults to Ergo on Amazon Bedrock', () => {
+      const config = loadConfig({
+        DATA_DIR: tempDir(),
+        MASTER_KEY: KEY,
+        ERGO_BASE_URL: ' https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/ ',
+        ERGO_API_KEY: ' bedrock-api-key ',
+      });
+      expect(config.ergo).toEqual({
+        baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+        apiKey: 'bedrock-api-key',
+        model: DEFAULT_ERGO_MODEL,
+        reasoningEffort: 'low',
+        timeoutMs: 30_000,
+      });
+    });
+
+    it('reaches a self-hosted server over plain http only on this machine', () => {
+      const config = loadConfig({
+        DATA_DIR: tempDir(),
+        MASTER_KEY: KEY,
+        ERGO_BASE_URL: 'http://localhost:8000/v1',
+        ERGO_API_KEY: ' ',
+        ERGO_MODEL: 'Amazon-FMR/Ergo',
+        ERGO_REASONING_EFFORT: 'high',
+        ERGO_TIMEOUT_MS: '120000',
+      });
+      expect(config.ergo).toEqual({
+        baseUrl: 'http://localhost:8000/v1',
+        model: 'Amazon-FMR/Ergo',
+        reasoningEffort: 'high',
+        timeoutMs: 120_000,
+      });
+      for (const host of ['127.0.0.1:8000', '[::1]:8000']) {
+        const local = loadConfig({ DATA_DIR: tempDir(), MASTER_KEY: KEY, ERGO_BASE_URL: `http://${host}/v1` });
+        expect(local.ergo?.baseUrl).toBe(`http://${host}/v1`);
+      }
+    });
+
+    it('refuses settings that would expose questions or cannot work, before touching the disk', () => {
+      const https = 'https://ergo.example/v1';
+      const cases: Array<[Record<string, string>, RegExp]> = [
+        [{ ERGO_BASE_URL: 'ergo.example/v1' }, /^ERGO_BASE_URL must be an absolute http or https URL$/],
+        [{ ERGO_BASE_URL: 'ftp://ergo.example/v1' }, /^ERGO_BASE_URL must be an absolute http or https URL$/],
+        [{ ERGO_BASE_URL: 'https://user:secret@ergo.example/v1' }, /must not contain credentials/],
+        [{ ERGO_BASE_URL: 'https://:secret@ergo.example/v1' }, /must not contain credentials/],
+        [{ ERGO_BASE_URL: 'http://ergo.example/v1' }, /must use https unless it points at this machine/],
+        [{ ERGO_BASE_URL: 'http://127.0.0.1.example/v1' }, /must use https unless it points at this machine/],
+        [
+          { ERGO_BASE_URL: https, ERGO_REASONING_EFFORT: 'none' },
+          /^ERGO_REASONING_EFFORT must be one of low, medium, high, xhigh, max$/,
+        ],
+        ...['soon', '0', '1.5', '600001'].map(
+          (timeout): [Record<string, string>, RegExp] => [
+            { ERGO_BASE_URL: https, ERGO_TIMEOUT_MS: timeout },
+            /^ERGO_TIMEOUT_MS must be a whole number of milliseconds from 1 to 600000$/,
+          ],
+        ),
+      ];
+      for (const [env, message] of cases) {
+        const dataDir = path.join(tempDir(), 'data');
+        expect(() => loadConfig({ DATA_DIR: dataDir, MASTER_KEY: KEY, ...env })).toThrow(message);
+        expect(fs.existsSync(dataDir)).toBe(false);
+      }
+    });
   });
 });

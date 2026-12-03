@@ -4,6 +4,7 @@ const state = {
   integrations: [],
   documents: [],
   models: [],
+  ergoReady: false,
   statusRoute: '',
   // The document the reader shows, and what an answer quoted from it.
   readerId: undefined,
@@ -522,19 +523,76 @@ function containsSentence(excerpt, key) {
   return false;
 }
 
+/** Rebuilds the server's 600-character sections from the document's sentence ranges. */
+function sectionRanges(ranges) {
+  const sections = [];
+  let current = [];
+  let length = 0;
+  for (const range of ranges) {
+    const size = range[1] - range[0];
+    if (current.length && length + size + 1 > 600) {
+      sections.push(current);
+      const previous = current[current.length - 1];
+      const previousSize = previous[1] - previous[0];
+      current = previousSize + size + 1 <= 600 ? [previous] : [];
+      length = current.length ? previousSize : 0;
+    }
+    length += (current.length ? 1 : 0) + size;
+    current.push(range);
+  }
+  if (current.length) {
+    sections.push(current);
+  }
+  return sections;
+}
+
+/** Maps an end in the normalized section back to the original document. */
+function cappedRanges(text, ranges, position, sourceEnd) {
+  const section = sectionRanges(ranges)[position] ?? [];
+  const result = [];
+  let remaining = sourceEnd;
+  for (const [start, end] of section) {
+    if (remaining <= 0) break;
+    const sentence = text.slice(start, end);
+    const size = quoteKey(sentence).length;
+    if (remaining >= size) {
+      result.push([start, end]);
+      remaining -= size + 1;
+      continue;
+    }
+    let low = 0;
+    let high = sentence.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (quoteKey(sentence.slice(0, mid)).length < remaining) low = mid + 1;
+      else high = mid;
+    }
+    if (low < sentence.length && /[\uD800-\uDBFF]/.test(sentence[low - 1]) &&
+      /[\uDC00-\uDFFF]/.test(sentence[low])) low += 1;
+    if (low > 0) result.push([start, start + low]);
+    break;
+  }
+  return result;
+}
+
 /**
  * Shows a document as written, marking the sentences an answer quoted from it.
  * Built from text nodes, so nothing in a document is ever parsed as markup.
  * Returns the first marked sentence, if any.
  */
-function fillReader(text, excerpt) {
+function fillReader(text, excerpt, highlight) {
   const ranges = sentenceRanges(text);
-  const keys = ranges.map(([start, end]) => quoteKey(text.slice(start, end)));
-  const used = excerpt === '' ? [] : spellOut(excerpt, keys);
-  // Where redaction changed the quote, the sentences it still holds whole are marked.
-  const quoted = used
-    ? used.map((index) => ranges[index])
-    : ranges.filter((_, index) => containsSentence(excerpt, keys[index]));
+  let quoted;
+  if (highlight?.sourceEnd !== undefined) {
+    quoted = cappedRanges(text, ranges, highlight.position, highlight.sourceEnd);
+  } else {
+    const keys = ranges.map(([start, end]) => quoteKey(text.slice(start, end)));
+    const used = excerpt === '' ? [] : spellOut(excerpt, keys);
+    // Where redaction changed the quote, the sentences it still holds whole are marked.
+    quoted = used
+      ? used.map((index) => ranges[index])
+      : ranges.filter((_, index) => containsSentence(excerpt, keys[index]));
+  }
   const nodes = [];
   let cursor = 0;
   for (const [start, end] of quoted) {
@@ -548,9 +606,9 @@ function fillReader(text, excerpt) {
   return quoted.length > 0 ? $('reader-content').querySelector('mark') : null;
 }
 
-/** Opens a stored document, highlighting what the answer it was cited in quoted. */
+/** Opens a stored document, highlighting what the answer it was cited in quoted or drew on. */
 async function openDocument(documentId) {
-  const excerpt = state.highlight?.documentId === documentId ? state.highlight.excerpt : '';
+  const highlight = state.highlight?.documentId === documentId ? state.highlight : undefined;
   closeDocument();
   state.readerId = documentId;
   $('reader-title').textContent = 'Opening document…';
@@ -570,7 +628,11 @@ async function openDocument(documentId) {
   $('reader-meta').textContent = [stored.category, formatBytes(stored.byteSize), added && `added ${added}`]
     .filter(Boolean)
     .join(' · ');
-  const first = fillReader(stored.content, excerpt);
+  const first = fillReader(stored.content, highlight?.excerpt ?? '', highlight);
+  // An answer Amazon Ergo wrote drew on the passage rather than quoting it.
+  $('reader-note').textContent = highlight?.written
+    ? 'The passage your answer cited is highlighted.'
+    : 'The passage your answer quoted is highlighted.';
   $('reader-note').hidden = first === null;
   first?.scrollIntoView({ block: 'center' });
 }
@@ -1022,17 +1084,38 @@ function renderAnswer(result) {
     skill.textContent = `Skill applied: ${result.skill.name}`;
     container.append(skill);
   }
+  if (result.ergo) {
+    const note = document.createElement('p');
+    note.className = 'ergo';
+    note.textContent = result.ergo.fallback
+      ? 'Amazon Ergo gave no usable answer, so this one is quoted from your documents directly.'
+      : result.grounded
+        ? 'Written by Amazon Ergo from the passages cited below.'
+        : 'Amazon Ergo read the passages that best match your question and found no answer in them.';
+    container.append(note);
+  }
   if (result.citations.length > 0) {
     const list = document.createElement('ul');
     list.className = 'citations';
     for (const citation of result.citations) {
       const item = document.createElement('li');
+      // An answer written by Ergo cites passages by number, as in [2].
+      if (citation.number !== undefined) {
+        item.append(`[${citation.number}] `);
+      }
       const link = document.createElement('a');
       link.href = `#/documents/${citation.documentId}`;
       link.textContent = citation.documentTitle;
-      // The reader then marks the sentences this citation quoted.
+      // The reader then marks the sentences this citation quoted, or the whole
+      // passage when Ergo wrote the answer from it.
       link.addEventListener('click', () => {
-        state.highlight = { documentId: citation.documentId, excerpt: citation.excerpt };
+        state.highlight = {
+          documentId: citation.documentId,
+          excerpt: citation.excerpt,
+          position: citation.position,
+          sourceEnd: citation.sourceEnd,
+          written: citation.number !== undefined,
+        };
       });
       item.append(
         link,
@@ -1221,6 +1304,9 @@ function wire() {
 
   $('ask-form').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (!state.ergoReady) {
+      return;
+    }
     const submit = $('ask-button');
     guard(() =>
       busy(submit, 'Asking…', async () => {
@@ -1310,11 +1396,55 @@ function wire() {
       setStatus('Account and all documents erased.');
     }),
   );
+  $('ergo-retry').addEventListener('click', () => refreshErgo());
+}
+
+/**
+ * Says on the sign-in page, on the Ask page and in the footer whether, and
+ * where, questions are sent to Amazon Ergo. Until the server has said, the
+ * page claims neither.
+ */
+async function refreshErgo() {
+  let ergo;
+  $('ergo-retry').disabled = true;
+  try {
+    ergo = await api('/api/ergo');
+    if (typeof ergo.enabled !== 'boolean' || (ergo.enabled &&
+      (typeof ergo.host !== 'string' || !ergo.host || typeof ergo.model !== 'string' || !ergo.model))) {
+      throw new Error('Invalid Ergo configuration');
+    }
+  } catch {
+    $('ergo-error').hidden = false;
+    $('ergo-retry').disabled = false;
+    return;
+  }
+  const encrypted = 'Documents are encrypted at rest with a key unique to your account';
+  $('privacy-note').textContent = ergo.enabled
+    ? `${encrypted}. To write answers, this server sends your question and the passages of your ` +
+      `documents that best match it, with their titles and categories, to Amazon Ergo at ${ergo.host}. ` +
+      'Nothing else from your vault leaves this server.'
+    : `${encrypted} and are never shared with any third party or external model provider.`;
+  const requests = ergo.enabled
+    ? 'no third-party requests other than to Amazon Ergo'
+    : 'no third-party requests';
+  $('footer-note').textContent =
+    `Private by design: no analytics, ${requests}, encrypted storage, full export and erasure controls.`;
+  $('ask-ergo').textContent = ergo.enabled
+    ? `Answers are written by Amazon Ergo (${ergo.model}) at ${ergo.host} from the passages that ` +
+      'best match your question, which are sent there with it.'
+    : '';
+  $('ask-ergo').hidden = !ergo.enabled;
+  $('ergo-error').hidden = true;
+  state.ergoReady = true;
+  $('ask-button').disabled = false;
+  $('ergo-retry').disabled = false;
 }
 
 async function boot() {
   applyTheme(storedTheme());
   wire();
+  // The Ask button remains disabled until this disclosure is known.
+  refreshErgo();
   try {
     const session = await api('/api/auth/me');
     showSignedIn(session);
