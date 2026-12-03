@@ -523,19 +523,76 @@ function containsSentence(excerpt, key) {
   return false;
 }
 
+/** Rebuilds the server's 600-character sections from the document's sentence ranges. */
+function sectionRanges(ranges) {
+  const sections = [];
+  let current = [];
+  let length = 0;
+  for (const range of ranges) {
+    const size = range[1] - range[0];
+    if (current.length && length + size + 1 > 600) {
+      sections.push(current);
+      const previous = current[current.length - 1];
+      const previousSize = previous[1] - previous[0];
+      current = previousSize + size + 1 <= 600 ? [previous] : [];
+      length = current.length ? previousSize : 0;
+    }
+    length += (current.length ? 1 : 0) + size;
+    current.push(range);
+  }
+  if (current.length) {
+    sections.push(current);
+  }
+  return sections;
+}
+
+/** Maps an end in the normalized section back to the original document. */
+function cappedRanges(text, ranges, position, sourceEnd) {
+  const section = sectionRanges(ranges)[position] ?? [];
+  const result = [];
+  let remaining = sourceEnd;
+  for (const [start, end] of section) {
+    if (remaining <= 0) break;
+    const sentence = text.slice(start, end);
+    const size = quoteKey(sentence).length;
+    if (remaining >= size) {
+      result.push([start, end]);
+      remaining -= size + 1;
+      continue;
+    }
+    let low = 0;
+    let high = sentence.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (quoteKey(sentence.slice(0, mid)).length < remaining) low = mid + 1;
+      else high = mid;
+    }
+    if (low < sentence.length && /[\uD800-\uDBFF]/.test(sentence[low - 1]) &&
+      /[\uDC00-\uDFFF]/.test(sentence[low])) low += 1;
+    if (low > 0) result.push([start, start + low]);
+    break;
+  }
+  return result;
+}
+
 /**
  * Shows a document as written, marking the sentences an answer quoted from it.
  * Built from text nodes, so nothing in a document is ever parsed as markup.
  * Returns the first marked sentence, if any.
  */
-function fillReader(text, excerpt) {
+function fillReader(text, excerpt, highlight) {
   const ranges = sentenceRanges(text);
-  const keys = ranges.map(([start, end]) => quoteKey(text.slice(start, end)));
-  const used = excerpt === '' ? [] : spellOut(excerpt, keys);
-  // Where redaction changed the quote, the sentences it still holds whole are marked.
-  const quoted = used
-    ? used.map((index) => ranges[index])
-    : ranges.filter((_, index) => containsSentence(excerpt, keys[index]));
+  let quoted;
+  if (highlight?.sourceEnd !== undefined) {
+    quoted = cappedRanges(text, ranges, highlight.position, highlight.sourceEnd);
+  } else {
+    const keys = ranges.map(([start, end]) => quoteKey(text.slice(start, end)));
+    const used = excerpt === '' ? [] : spellOut(excerpt, keys);
+    // Where redaction changed the quote, the sentences it still holds whole are marked.
+    quoted = used
+      ? used.map((index) => ranges[index])
+      : ranges.filter((_, index) => containsSentence(excerpt, keys[index]));
+  }
   const nodes = [];
   let cursor = 0;
   for (const [start, end] of quoted) {
@@ -571,7 +628,7 @@ async function openDocument(documentId) {
   $('reader-meta').textContent = [stored.category, formatBytes(stored.byteSize), added && `added ${added}`]
     .filter(Boolean)
     .join(' · ');
-  const first = fillReader(stored.content, highlight?.excerpt ?? '');
+  const first = fillReader(stored.content, highlight?.excerpt ?? '', highlight);
   // An answer Amazon Ergo wrote drew on the passage rather than quoting it.
   $('reader-note').textContent = highlight?.written
     ? 'The passage your answer cited is highlighted.'
@@ -1055,6 +1112,8 @@ function renderAnswer(result) {
         state.highlight = {
           documentId: citation.documentId,
           excerpt: citation.excerpt,
+          position: citation.position,
+          sourceEnd: citation.sourceEnd,
           written: citation.number !== undefined,
         };
       });

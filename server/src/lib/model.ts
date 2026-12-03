@@ -23,6 +23,8 @@ export interface Citation {
   score: number;
   /** The number an answer written by Amazon Ergo cites this passage by, as in `[2]`. */
   number?: number;
+  /** End of a capped passage in the normalized source section. */
+  sourceEnd?: number;
 }
 
 export interface Answer {

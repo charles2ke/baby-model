@@ -9,7 +9,7 @@ import {
   type IndexedChunk,
   type ScoredChunk,
 } from './model.js';
-import { redactPromptInjection, splitSentences } from './text.js';
+import { redactPromptInjection, redactedPrefixSourceEnd, splitSentences } from './text.js';
 
 /** The most passages sent with a question, best match first. */
 export const ERGO_PASSAGES = 5;
@@ -196,7 +196,10 @@ function readReply(reply: unknown, passages: Passage[], model: string, refusal: 
         .sort((a, b) => a - b)
         .map((number) => {
           const { chunk, text: excerpt } = passages[number - 1] as Passage;
-          return { ...citeChunk(chunk, excerpt), number };
+          const sourceEnd = excerpt.length > MAX_PASSAGE_CHARS
+            ? redactedPrefixSourceEnd(splitSentences(chunk.text).join(' '), MAX_PASSAGE_CHARS)
+            : undefined;
+          return { ...citeChunk(chunk, excerpt), number, ...(sourceEnd === undefined ? {} : { sourceEnd }) };
         }),
     },
   };
