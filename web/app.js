@@ -4,6 +4,7 @@ const state = {
   integrations: [],
   documents: [],
   models: [],
+  ergoReady: false,
   statusRoute: '',
   // The document the reader shows, and what an answer quoted from it.
   readerId: undefined,
@@ -1244,6 +1245,9 @@ function wire() {
 
   $('ask-form').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (!state.ergoReady) {
+      return;
+    }
     const submit = $('ask-button');
     guard(() =>
       busy(submit, 'Asking…', async () => {
@@ -1333,6 +1337,7 @@ function wire() {
       setStatus('Account and all documents erased.');
     }),
   );
+  $('ergo-retry').addEventListener('click', () => refreshErgo());
 }
 
 /**
@@ -1342,9 +1347,16 @@ function wire() {
  */
 async function refreshErgo() {
   let ergo;
+  $('ergo-retry').disabled = true;
   try {
     ergo = await api('/api/ergo');
+    if (typeof ergo.enabled !== 'boolean' || (ergo.enabled &&
+      (typeof ergo.host !== 'string' || !ergo.host || typeof ergo.model !== 'string' || !ergo.model))) {
+      throw new Error('Invalid Ergo configuration');
+    }
   } catch {
+    $('ergo-error').hidden = false;
+    $('ergo-retry').disabled = false;
     return;
   }
   const encrypted = 'Documents are encrypted at rest with a key unique to your account';
@@ -1363,12 +1375,16 @@ async function refreshErgo() {
       'best match your question, which are sent there with it.'
     : '';
   $('ask-ergo').hidden = !ergo.enabled;
+  $('ergo-error').hidden = true;
+  state.ergoReady = true;
+  $('ask-button').disabled = false;
+  $('ergo-retry').disabled = false;
 }
 
 async function boot() {
   applyTheme(storedTheme());
   wire();
-  // Runs alongside the session check; it reports nothing when it fails.
+  // The Ask button remains disabled until this disclosure is known.
   refreshErgo();
   try {
     const session = await api('/api/auth/me');

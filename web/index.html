@@ -52,6 +52,10 @@
     </nav>
 
     <main id="main">
+      <div id="ergo-error" class="notice" role="alert" hidden>
+        <p>Unable to check where questions are sent. Asking is unavailable until this is checked.</p>
+        <button id="ergo-retry" type="button" class="secondary">Retry</button>
+      </div>
       <section id="signin-page" class="page card">
         <h1 tabindex="-1">Sign in or create your private vault</h1>
         <form id="auth-form">
@@ -109,7 +113,7 @@
             </select>
           </div>
           <div class="actions">
-            <button id="ask-button" type="submit" class="primary-cta">Ask</button>
+            <button id="ask-button" type="submit" class="primary-cta" disabled>Ask</button>
           </div>
         </form>
         <div id="answer" class="answer" tabindex="-1" hidden></div>

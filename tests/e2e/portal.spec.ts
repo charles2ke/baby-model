@@ -840,6 +840,48 @@ const FAKE_ERGO = `http://127.0.0.1:${E2E_PORT + 1}`;
 test.describe('with Amazon Ergo configured', () => {
   test.use({ baseURL: `http://127.0.0.1:${E2E_PORT + 2}` });
 
+  test('blocks questions until the disclosure is known and retries failed checks', async ({ page }) => {
+    let release = (): void => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let checks = 0;
+    let questions = 0;
+    await page.route('**/api/ergo', async (route) => {
+      checks += 1;
+      if (checks === 1) {
+        await pending;
+        await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+      } else if (checks === 2) {
+        await route.fulfill({ json: {} });
+      } else {
+        await route.continue();
+      }
+    });
+    await page.route('**/api/ask', async (route) => {
+      questions += 1;
+      await route.continue();
+    });
+    try {
+      await signUp(page, uniqueEmail('disclosure'));
+      await page.getByLabel('Question').fill('What was my cholesterol?');
+      await expect(page.locator('#ask-button')).toBeDisabled();
+      await page.locator('#ask-form').dispatchEvent('submit');
+      expect(questions).toBe(0);
+      release();
+      await expect(page.locator('#ergo-error')).toBeVisible();
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await expect(page.locator('#ergo-error')).toBeVisible();
+      await expect(page.locator('#ask-button')).toBeDisabled();
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await expect(page.locator('#ergo-error')).toBeHidden();
+      await expect(page.locator('#ask-ergo')).toContainText(`at ${new URL(FAKE_ERGO).host}`);
+      await expect(page.locator('#ask-button')).toBeEnabled();
+      await page.locator('#ask-button').click();
+      await expect.poll(() => questions).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
   test('Ergo writes cited answers from the best passages, and the documents are quoted when it cannot', async ({
     page,
     request,
