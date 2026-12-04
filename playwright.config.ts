@@ -52,6 +52,7 @@ export default defineConfig({
         ERGO_BASE_URL: `http://127.0.0.1:${FAKE_ERGO_PORT}/v1`,
         ERGO_API_KEY: 'e2e-ergo-key',
         ERGO_MODEL: '',
+        ERGO_LOCATION: '',
         ERGO_REASONING_EFFORT: '',
         ERGO_TIMEOUT_MS: '',
       },

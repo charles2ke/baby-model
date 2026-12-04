@@ -829,6 +829,33 @@ describe('api', () => {
           enabled: true,
           model: 'global.amazon.ergo-1.0',
           host: 'bedrock-runtime.us-east-1.amazonaws.com',
+          crossRegion: { scope: 'global' },
+        });
+      const geographic = createApp({
+        config: testConfig({ ergo: { ...ERGO, model: 'us.amazon.ergo-1.0' } }),
+        db: openDatabase(':memory:'),
+      });
+      await request(geographic)
+        .get('/api/ergo')
+        .expect(200, {
+          enabled: true,
+          model: 'us.amazon.ergo-1.0',
+          host: 'bedrock-runtime.us-east-1.amazonaws.com',
+          crossRegion: { scope: 'geographic', geography: 'United States' },
+        });
+      const factory = createApp({
+        config: testConfig({
+          ergo: { ...ERGO, baseUrl: 'https://ergo.factory.internal:8443/v1', model: 'Amazon-FMR/Ergo', location: 'our data center' },
+        }),
+        db: openDatabase(':memory:'),
+      });
+      await request(factory)
+        .get('/api/ergo')
+        .expect(200, {
+          enabled: true,
+          model: 'Amazon-FMR/Ergo',
+          host: 'ergo.factory.internal:8443',
+          location: 'our data center',
         });
     });
 

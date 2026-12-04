@@ -33,6 +33,37 @@ export const SYSTEM_PROMPT = [
 
 export type Fetch = typeof fetch;
 
+/**
+ * Where Amazon Bedrock may run a request beyond the Region its endpoint is in,
+ * by the prefix of a cross-Region inference profile ID.
+ */
+export type CrossRegion = { scope: 'global' } | { scope: 'geographic'; geography: string };
+
+/** Bedrock's geographic inference profile prefixes, each confined to the Regions of one geography. */
+const GEOGRAPHIES: Record<string, string> = {
+  us: 'United States',
+  'us-gov': 'AWS GovCloud (US)',
+  eu: 'European',
+  apac: 'Asia Pacific',
+  jp: 'Japan',
+  au: 'Australia',
+};
+
+/**
+ * Says whether a model ID names a Bedrock cross-Region inference profile, so
+ * that users are not told a request stays in the one Region a host names.
+ * Any other ID, such as a self-hosted server's model name, runs where its
+ * host is.
+ */
+export function crossRegionOf(model: string): CrossRegion | undefined {
+  const prefix = model.slice(0, Math.max(model.indexOf('.'), 0));
+  if (prefix === 'global') {
+    return { scope: 'global' };
+  }
+  const geography = Object.hasOwn(GEOGRAPHIES, prefix) ? GEOGRAPHIES[prefix] : undefined;
+  return geography ? { scope: 'geographic', geography } : undefined;
+}
+
 export type ErgoResult =
   | { status: 'answered' | 'refused'; answer: Answer }
   /** Nothing in the documents matched the question, so Ergo was not asked. */
