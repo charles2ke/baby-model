@@ -891,6 +891,17 @@ test.describe('with Amazon Ergo configured', () => {
         'in the United States geography, not only the Region its host names.',
     },
     {
+      name: 'an application inference profile',
+      ergo: {
+        model: 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6',
+        host: 'bedrock-runtime.us-east-1.amazonaws.com',
+        crossRegion: { scope: 'unknown' },
+      },
+      where: 'bedrock-runtime.us-east-1.amazonaws.com',
+      processing: 'Depending on the inference profile it uses, AWS may process them in AWS Regions other than ' +
+        'the one its host names.',
+    },
+    {
       name: 'a self-hosted server with a location label',
       ergo: { model: 'Amazon-FMR/Ergo', host: 'ergo.factory.internal', location: 'our data center' },
       where: 'ergo.factory.internal (our data center)',
@@ -919,6 +930,7 @@ test.describe('with Amazon Ergo configured', () => {
     const replies = [
       { location: '' },
       { crossRegion: { scope: 'geographic' } },
+      { crossRegion: { scope: 'nearby' } },
       { crossRegion: null },
     ];
     let checks = 0;

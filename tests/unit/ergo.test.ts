@@ -306,6 +306,18 @@ describe('crossRegionOf', () => {
     expect(crossRegionOf('au.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'Australia' });
   });
 
+  it('reads inference profiles named by their ARN', () => {
+    const arn = 'arn:aws:bedrock:us-east-1:123456789012';
+    expect(crossRegionOf(`${arn}:inference-profile/global.amazon.ergo-1.0`)).toEqual({ scope: 'global' });
+    expect(crossRegionOf(`${arn}:inference-profile/us.amazon.ergo-1.0`)).toEqual({
+      scope: 'geographic',
+      geography: 'United States',
+    });
+    // An application inference profile's ID does not say where it routes.
+    expect(crossRegionOf(`${arn}:application-inference-profile/a1b2c3d4e5f6`)).toEqual({ scope: 'unknown' });
+    expect(crossRegionOf('arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0')).toBeUndefined();
+  });
+
   it('implies no other Region for in-Region and self-hosted model IDs', () => {
     for (const model of ['amazon.ergo-1.0', 'Amazon-FMR/Ergo', 'ergo', '.ergo', 'constructor.ergo', 'globalx.ergo']) {
       expect(crossRegionOf(model)).toBeUndefined();

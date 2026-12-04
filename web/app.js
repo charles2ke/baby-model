@@ -1401,7 +1401,7 @@ function wire() {
 
 function isCrossRegion(value) {
   return value !== null && typeof value === 'object' &&
-    (value.scope === 'global' ||
+    (value.scope === 'global' || value.scope === 'unknown' ||
       (value.scope === 'geographic' && typeof value.geography === 'string' && value.geography !== ''));
 }
 
@@ -1412,6 +1412,10 @@ function isCrossRegion(value) {
 function crossRegionNote(crossRegion) {
   if (!crossRegion) {
     return '';
+  }
+  if (crossRegion.scope === 'unknown') {
+    return 'Depending on the inference profile it uses, AWS may process them in AWS Regions other than ' +
+      'the one its host names. ';
   }
   const regions = crossRegion.scope === 'global'
     ? 'any supported commercial AWS Region worldwide'

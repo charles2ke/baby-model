@@ -37,7 +37,11 @@ export type Fetch = typeof fetch;
  * Where Amazon Bedrock may run a request beyond the Region its endpoint is in,
  * by the prefix of a cross-Region inference profile ID.
  */
-export type CrossRegion = { scope: 'global' } | { scope: 'geographic'; geography: string };
+export type CrossRegion =
+  | { scope: 'global' }
+  | { scope: 'geographic'; geography: string }
+  /** An application inference profile, whose ID does not say which Regions it routes to. */
+  | { scope: 'unknown' };
 
 /** Bedrock's geographic inference profile prefixes, each confined to the Regions of one geography. */
 const GEOGRAPHIES: Record<string, string> = {
@@ -49,6 +53,9 @@ const GEOGRAPHIES: Record<string, string> = {
   au: 'Australia',
 };
 
+/** An inference profile named by its ARN rather than its ID. */
+const PROFILE_ARN = /^arn:[^:]+:bedrock:[^:]*:[^:]*:(application-)?inference-profile\/(.+)$/;
+
 /**
  * Says whether a model ID names a Bedrock cross-Region inference profile, so
  * that users are not told a request stays in the one Region a host names.
@@ -56,7 +63,12 @@ const GEOGRAPHIES: Record<string, string> = {
  * host is.
  */
 export function crossRegionOf(model: string): CrossRegion | undefined {
-  const prefix = model.slice(0, Math.max(model.indexOf('.'), 0));
+  const arn = PROFILE_ARN.exec(model);
+  if (arn?.[1]) {
+    return { scope: 'unknown' };
+  }
+  const id = arn ? arn[2] : model;
+  const prefix = id.slice(0, Math.max(id.indexOf('.'), 0));
   if (prefix === 'global') {
     return { scope: 'global' };
   }

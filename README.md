@@ -459,7 +459,10 @@ such as `us.amazon.ergo-1.0` keeps requests in the Regions of one geography,
 here the United States; check that your account offers the profile you set.
 The sign-in page and the Ask page say so whenever `ERGO_MODEL` starts with
 `global.`, or with the geographic prefix `us.`, `us-gov.`, `eu.`, `apac.`,
-`jp.` or `au.`; any other model ID is described as running at the host alone.
+`jp.` or `au.`, including when it is given as an inference profile ARN. For an
+application inference profile ARN, whose routing its ID does not show, they say
+AWS may process requests in other Regions. Any other model ID is described as
+running at the host alone.
 
 On **your own server**, such as vLLM or SGLang:
 
