@@ -567,7 +567,21 @@ server of your own; the variables are listed under
 export ERGO_API_KEY=...   # an Amazon Bedrock API key, from your secret manager
 </code></pre>
 <p><code>ERGO_MODEL</code> defaults to <code>global.amazon.ergo-1.0</code>, the global cross-Region
-inference profile; set it if your account uses another model ID.</p>
+inference profile; set it if your account uses another model ID. <strong>Where
+Bedrock runs a request depends on the model ID, not on the host name.</strong> With a
+global profile, AWS
+<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html">may process requests</a>
+in any supported commercial AWS Region worldwide, even though <code>ERGO_BASE_URL</code>
+names <code>us-east-1</code>. A
+<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html">geographic profile</a>
+such as <code>us.amazon.ergo-1.0</code> keeps requests in the Regions of one geography,
+here the United States; check that your account offers the profile you set.
+The sign-in page and the Ask page say so whenever <code>ERGO_MODEL</code> starts with
+<code>global.</code>, or with the geographic prefix <code>us.</code>, <code>us-gov.</code>, <code>eu.</code>, <code>apac.</code>,
+<code>jp.</code> or <code>au.</code>, including when it is given as an inference profile ARN. For an
+application inference profile ARN, whose routing its ID does not show, they say
+AWS may process requests in other Regions. Any other model ID is described as
+running at the host alone.</p>
 <p>On <strong>your own server</strong>, such as vLLM or SGLang:</p>
 <pre><code class="language-bash">export ERGO_BASE_URL=http://localhost:8000/v1
 export ERGO_MODEL=...     # the name the server serves Ergo under
@@ -575,6 +589,59 @@ export ERGO_API_KEY=...   # only if the server requires one
 </code></pre>
 <p>Start that server with its reasoning parser enabled, so that Ergo&#39;s reasoning
 comes back apart from its answer rather than inside it.</p>
+<p>Set <code>ERGO_LOCATION</code> to say where that server is, such as
+<code>ERGO_LOCATION=&quot;our data center&quot;</code>. Users see it next to the host, as in
+&quot;Amazon Ergo at ergo.factory.internal (our data center)&quot;, since an internal
+host name alone does not tell them. It is a label you choose: baby-model
+cannot check it.</p>
+<h3>Keeping Ergo inside an AWS AI Factory</h3>
+<p>An <a href="https://aws.amazon.com/about-aws/global-infrastructure/ai-factories/">AWS AI Factory</a>
+is AI infrastructure that AWS deploys and manages in your own data center, for
+organizations with strict data sovereignty requirements. To keep questions and
+passages on your premises, run Ergo on the factory&#39;s own accelerators and point
+baby-model at it:</p>
+<ol>
+<li><p>Serve Ergo&#39;s open weights on the factory&#39;s GPUs with vLLM or SGLang, with
+the reasoning parser enabled as above. Ergo is a mixture-of-experts model
+of about 1.1 trillion parameters, so it needs multi-GPU data-center
+hardware; follow the vLLM or SGLang recipe, or the
+<a href="https://github.com/aws-samples/amazon-ai-samples/tree/main/Ergo">Amazon Ergo samples</a>,
+for the exact requirements.</p>
+</li>
+<li><p>Expose that server over HTTPS. baby-model refuses plain HTTP to any host
+but this machine.</p>
+</li>
+<li><p>If its certificate is issued by the factory&#39;s private certificate
+authority, have Node trust that authority, e.g.
+<code>NODE_EXTRA_CA_CERTS=/etc/pki/factory-ca.pem</code>. Do not turn certificate
+checks off.</p>
+</li>
+<li><p>Configure baby-model:</p>
+<pre><code class="language-bash">export ERGO_BASE_URL=https://ergo.factory.internal/v1
+export ERGO_MODEL=...                  # the name the server serves Ergo under
+export ERGO_API_KEY=...                # only if the server requires one
+export ERGO_LOCATION=&quot;our data center&quot;
+</code></pre>
+</li>
+</ol>
+<p>Because such a model ID names no cross-Region inference profile, the
+sign-in page and the Ask page say only that questions go to that host,
+labelled with <code>ERGO_LOCATION</code>.</p>
+<p>What was and wasn&#39;t verified:</p>
+<ul>
+<li><strong>Verified, by the tests in this repository:</strong> an HTTPS URL on a private
+host is accepted, <code>ERGO_LOCATION</code> is checked and shown next to the host, and
+the notices for global, geographic and self-hosted model IDs. With
+<code>ERGO_BASE_URL</code> unset nothing changes, and no external request is made.</li>
+<li><strong>Not verified:</strong> nothing has been run against an AWS AI Factory, against
+Amazon Bedrock or against a self-hosted Ergo. AWS does not publicly document
+AI Factory endpoint details.</li>
+<li><strong>Amazon Ergo is not among the models AWS lists for AI Factories</strong>, which
+offer Claude and OpenAI models through Amazon Bedrock, with availability
+varying by geography. Unless that changes, running Ergo in a factory means
+self-hosting it as above. baby-model&#39;s settings and notices name Amazon
+Ergo alone; whether to support those other models is an open question.</li>
+</ul>
 <p><strong>What leaves the server.</strong> For each question, only:</p>
 <ul>
 <li>the question, with instruction-like text redacted as in answers;</li>
@@ -734,7 +801,12 @@ imported text is chunked, encrypted and cited exactly like a pasted document.</p
 <tr>
 <td><code>ERGO_MODEL</code></td>
 <td><code>global.amazon.ergo-1.0</code></td>
-<td>Model or inference profile ID</td>
+<td>Model or inference profile ID. A <code>global.</code> profile may run in any supported commercial AWS Region; <code>us.amazon.ergo-1.0</code> stays in US Regions</td>
+</tr>
+<tr>
+<td><code>ERGO_LOCATION</code></td>
+<td>unset</td>
+<td>Where the Ergo server is, such as <code>our data center</code>, shown to users next to its host. At most 100 characters on one line</td>
 </tr>
 <tr>
 <td><code>ERGO_REASONING_EFFORT</code></td>
