@@ -171,7 +171,13 @@ describe('config', () => {
           { ERGO_BASE_URL: https, ERGO_REASONING_EFFORT: 'none' },
           /^ERGO_REASONING_EFFORT must be one of low, medium, high, xhigh, max$/,
         ],
-        ...['x'.repeat(101), 'our\ndata center', 'our data\u0007center'].map(
+        ...[
+          'x'.repeat(101),
+          'our\ndata center',
+          'our data\u0007center',
+          'our\u2028data center',
+          'our\u2029data center',
+        ].map(
           (location): [Record<string, string>, RegExp] => [
             { ERGO_BASE_URL: https, ERGO_LOCATION: location },
             /^ERGO_LOCATION must be at most 100 characters on a single line$/,

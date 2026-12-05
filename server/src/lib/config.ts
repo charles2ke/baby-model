@@ -81,7 +81,7 @@ function readErgoLocation(value: string | undefined): string | undefined {
     return undefined;
   }
   // Shown to users as plain text in a sentence, so keep it one short line.
-  if (location.length > MAX_ERGO_LOCATION_LENGTH || /\p{Cc}/u.test(location)) {
+  if (location.length > MAX_ERGO_LOCATION_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(location)) {
     throw new Error(
       `ERGO_LOCATION must be at most ${MAX_ERGO_LOCATION_LENGTH} characters on a single line`,
     );
