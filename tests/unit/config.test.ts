@@ -134,6 +134,30 @@ describe('config', () => {
       }
     });
 
+    it('reaches a server inside an AWS AI Factory over https, labelled with where it runs', () => {
+      const config = loadConfig({
+        DATA_DIR: tempDir(),
+        MASTER_KEY: KEY,
+        ERGO_BASE_URL: 'https://ergo.factory.internal:8443/v1',
+        ERGO_MODEL: ' Amazon-FMR/Ergo ',
+        ERGO_LOCATION: ' our data center ',
+      });
+      expect(config.ergo).toEqual({
+        baseUrl: 'https://ergo.factory.internal:8443/v1',
+        model: 'Amazon-FMR/Ergo',
+        location: 'our data center',
+        reasoningEffort: 'low',
+        timeoutMs: 30_000,
+      });
+      const unlabelled = loadConfig({
+        DATA_DIR: tempDir(),
+        MASTER_KEY: KEY,
+        ERGO_BASE_URL: 'https://ergo.factory.internal/v1',
+        ERGO_LOCATION: ' ',
+      });
+      expect(unlabelled.ergo).not.toHaveProperty('location');
+    });
+
     it('refuses settings that would expose questions or cannot work, before touching the disk', () => {
       const https = 'https://ergo.example/v1';
       const cases: Array<[Record<string, string>, RegExp]> = [
@@ -147,6 +171,18 @@ describe('config', () => {
           { ERGO_BASE_URL: https, ERGO_REASONING_EFFORT: 'none' },
           /^ERGO_REASONING_EFFORT must be one of low, medium, high, xhigh, max$/,
         ],
+        ...[
+          'x'.repeat(101),
+          'our\ndata center',
+          'our data\u0007center',
+          'our\u2028data center',
+          'our\u2029data center',
+        ].map(
+          (location): [Record<string, string>, RegExp] => [
+            { ERGO_BASE_URL: https, ERGO_LOCATION: location },
+            /^ERGO_LOCATION must be at most 100 characters on a single line$/,
+          ],
+        ),
         ...['soon', '0', '1.5', '600001'].map(
           (timeout): [Record<string, string>, RegExp] => [
             { ERGO_BASE_URL: https, ERGO_TIMEOUT_MS: timeout },

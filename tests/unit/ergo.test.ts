@@ -7,6 +7,7 @@ import {
   NOT_IN_DOCUMENTS,
   SYSTEM_PROMPT,
   askErgo,
+  crossRegionOf,
   type Fetch,
 } from '../../server/src/lib/ergo.js';
 import { NO_ANSWER, type IndexedChunk } from '../../server/src/lib/model.js';
@@ -287,6 +288,39 @@ describe('askErgo', () => {
       expect(
         await askErgo('what was my net pay', CHUNKS, { ...CONFIG, timeoutMs: 20 }, NO_ANSWER, fetchImpl),
       ).toEqual({ status: 'failed', reason });
+    }
+  });
+});
+
+describe('crossRegionOf', () => {
+  it('says a global inference profile may run in any commercial Region', () => {
+    expect(crossRegionOf('global.amazon.ergo-1.0')).toEqual({ scope: 'global' });
+  });
+
+  it('names the geography a geographic inference profile stays in', () => {
+    expect(crossRegionOf('us.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'United States' });
+    expect(crossRegionOf('us-gov.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'AWS GovCloud (US)' });
+    expect(crossRegionOf('eu.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'European' });
+    expect(crossRegionOf('apac.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'Asia Pacific' });
+    expect(crossRegionOf('jp.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'Japan' });
+    expect(crossRegionOf('au.amazon.ergo-1.0')).toEqual({ scope: 'geographic', geography: 'Australia' });
+  });
+
+  it('reads inference profiles named by their ARN', () => {
+    const arn = 'arn:aws:bedrock:us-east-1:123456789012';
+    expect(crossRegionOf(`${arn}:inference-profile/global.amazon.ergo-1.0`)).toEqual({ scope: 'global' });
+    expect(crossRegionOf(`${arn}:inference-profile/us.amazon.ergo-1.0`)).toEqual({
+      scope: 'geographic',
+      geography: 'United States',
+    });
+    // An application inference profile's ID does not say where it routes.
+    expect(crossRegionOf(`${arn}:application-inference-profile/a1b2c3d4e5f6`)).toEqual({ scope: 'unknown' });
+    expect(crossRegionOf('arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0')).toBeUndefined();
+  });
+
+  it('implies no other Region for in-Region and self-hosted model IDs', () => {
+    for (const model of ['amazon.ergo-1.0', 'Amazon-FMR/Ergo', 'ergo', '.ergo', 'constructor.ergo', 'globalx.ergo']) {
+      expect(crossRegionOf(model)).toBeUndefined();
     }
   });
 });

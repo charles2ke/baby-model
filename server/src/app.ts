@@ -10,7 +10,7 @@ import { loadConfig, type AppConfig } from './lib/config.js';
 import { openDatabase, type Db } from './lib/db.js';
 import { CATEGORIES, Store, type UserRow, type Category } from './lib/store.js';
 import { IntegrationError, getIntegration, listIntegrations, runIntegration } from './lib/integrations.js';
-import { askErgo, type Fetch } from './lib/ergo.js';
+import { askErgo, crossRegionOf, type Fetch } from './lib/ergo.js';
 import { answerQuestion, NO_ANSWER, NO_MODEL_ANSWER, type Answer, type IndexedChunk } from './lib/model.js';
 import { listSkills } from './lib/skills.js';
 import { DEFAULT_ORDER, LanguageModelError, MAX_ORDER, MIN_ORDER } from './lib/slm.js';
@@ -229,11 +229,19 @@ export function createApp(deps: AppDeps = {}): express.Express & { locals: { sto
   // Public, so that the sign-in page can say where questions are sent before
   // anyone trusts this server with a document.
   app.get('/api/ergo', (_req, res) => {
-    res.json(
-      config.ergo
-        ? { enabled: true, model: config.ergo.model, host: new URL(config.ergo.baseUrl).host }
-        : { enabled: false },
-    );
+    if (!config.ergo) {
+      res.json({ enabled: false });
+      return;
+    }
+    const { model, baseUrl, location } = config.ergo;
+    const crossRegion = crossRegionOf(model);
+    res.json({
+      enabled: true,
+      model,
+      host: new URL(baseUrl).host,
+      ...(location ? { location } : {}),
+      ...(crossRegion ? { crossRegion } : {}),
+    });
   });
 
   app.post('/api/auth/register', authLimiter, (req, res) => {

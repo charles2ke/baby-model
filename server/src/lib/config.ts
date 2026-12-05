@@ -14,6 +14,8 @@ export interface ErgoConfig {
   apiKey?: string;
   /** Model or inference profile ID. */
   model: string;
+  /** Operator-set label for where the server runs, such as `our data center`, shown next to its host. */
+  location?: string;
   reasoningEffort: ErgoReasoningEffort;
   /** How long to wait for an answer before quoting the documents instead. */
   timeoutMs: number;
@@ -47,6 +49,7 @@ export const DEFAULT_ERGO_MODEL = 'global.amazon.ergo-1.0';
 /** Under the 60 second read timeout common to reverse proxies, so a slow reply falls back instead of failing. */
 const DEFAULT_ERGO_TIMEOUT_MS = 30_000;
 const MAX_ERGO_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_ERGO_LOCATION_LENGTH = 100;
 /** Hosts that plain HTTP may reach: passages and the API key never cross the network unencrypted. */
 const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 
@@ -70,6 +73,20 @@ function readErgoTimeout(value: string | undefined): number {
     );
   }
   return timeout;
+}
+
+function readErgoLocation(value: string | undefined): string | undefined {
+  const location = value?.trim();
+  if (!location) {
+    return undefined;
+  }
+  // Shown to users as plain text in a sentence, so keep it one short line.
+  if (location.length > MAX_ERGO_LOCATION_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(location)) {
+    throw new Error(
+      `ERGO_LOCATION must be at most ${MAX_ERGO_LOCATION_LENGTH} characters on a single line`,
+    );
+  }
+  return location;
 }
 
 /** Reads the Ergo settings, which are off unless `ERGO_BASE_URL` is set. */
@@ -100,10 +117,12 @@ function readErgo(env: NodeJS.ProcessEnv): ErgoConfig | undefined {
     throw new Error(`ERGO_REASONING_EFFORT must be one of ${ERGO_REASONING_EFFORTS.join(', ')}`);
   }
   const apiKey = env.ERGO_API_KEY?.trim();
+  const location = readErgoLocation(env.ERGO_LOCATION);
   return {
     baseUrl: url.href.replace(/\/+$/, ''),
     ...(apiKey ? { apiKey } : {}),
     model: env.ERGO_MODEL?.trim() || DEFAULT_ERGO_MODEL,
+    ...(location ? { location } : {}),
     reasoningEffort,
     timeoutMs: readErgoTimeout(env.ERGO_TIMEOUT_MS),
   };

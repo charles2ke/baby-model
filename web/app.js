@@ -1399,6 +1399,31 @@ function wire() {
   $('ergo-retry').addEventListener('click', () => refreshErgo());
 }
 
+function isCrossRegion(value) {
+  return value !== null && typeof value === 'object' &&
+    (value.scope === 'global' || value.scope === 'unknown' ||
+      (value.scope === 'geographic' && typeof value.geography === 'string' && value.geography !== ''));
+}
+
+/**
+ * A Bedrock cross-Region inference profile may run a request outside the
+ * Region its host names, so say where it may run instead. Ends with a space.
+ */
+function crossRegionNote(crossRegion) {
+  if (!crossRegion) {
+    return '';
+  }
+  if (crossRegion.scope === 'unknown') {
+    return 'Depending on the inference profile it uses, AWS may process them in AWS Regions other than ' +
+      'the one its host names. ';
+  }
+  const regions = crossRegion.scope === 'global'
+    ? 'any supported commercial AWS Region worldwide'
+    : `any AWS Region in the ${crossRegion.geography} geography`;
+  return `Through the cross-Region inference profile it uses, AWS may process them in ${regions}, ` +
+    'not only the Region its host names. ';
+}
+
 /**
  * Says on the sign-in page, on the Ask page and in the footer whether, and
  * where, questions are sent to Amazon Ergo. Until the server has said, the
@@ -1410,7 +1435,9 @@ async function refreshErgo() {
   try {
     ergo = await api('/api/ergo');
     if (typeof ergo.enabled !== 'boolean' || (ergo.enabled &&
-      (typeof ergo.host !== 'string' || !ergo.host || typeof ergo.model !== 'string' || !ergo.model))) {
+      (typeof ergo.host !== 'string' || !ergo.host || typeof ergo.model !== 'string' || !ergo.model ||
+        (ergo.location !== undefined && (typeof ergo.location !== 'string' || !ergo.location)) ||
+        (ergo.crossRegion !== undefined && !isCrossRegion(ergo.crossRegion))))) {
       throw new Error('Invalid Ergo configuration');
     }
   } catch {
@@ -1419,10 +1446,12 @@ async function refreshErgo() {
     return;
   }
   const encrypted = 'Documents are encrypted at rest with a key unique to your account';
+  const where = ergo.enabled ? `${ergo.host}${ergo.location ? ` (${ergo.location})` : ''}` : '';
+  const processing = ergo.enabled ? crossRegionNote(ergo.crossRegion) : '';
   $('privacy-note').textContent = ergo.enabled
     ? `${encrypted}. To write answers, this server sends your question and the passages of your ` +
-      `documents that best match it, with their titles and categories, to Amazon Ergo at ${ergo.host}. ` +
-      'Nothing else from your vault leaves this server.'
+      `documents that best match it, with their titles and categories, to Amazon Ergo at ${where}. ` +
+      `${processing}Nothing else from your vault leaves this server.`
     : `${encrypted} and are never shared with any third party or external model provider.`;
   const requests = ergo.enabled
     ? 'no third-party requests other than to Amazon Ergo'
@@ -1430,8 +1459,8 @@ async function refreshErgo() {
   $('footer-note').textContent =
     `Private by design: no analytics, ${requests}, encrypted storage, full export and erasure controls.`;
   $('ask-ergo').textContent = ergo.enabled
-    ? `Answers are written by Amazon Ergo (${ergo.model}) at ${ergo.host} from the passages that ` +
-      'best match your question, which are sent there with it.'
+    ? `Answers are written by Amazon Ergo (${ergo.model}) at ${where} from the passages that ` +
+      `best match your question, which are sent there with it.${processing ? ` ${processing.trim()}` : ''}`
     : '';
   $('ask-ergo').hidden = !ergo.enabled;
   $('ergo-error').hidden = true;
